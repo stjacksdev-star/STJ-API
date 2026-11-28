@@ -4,7 +4,10 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\DB;
 
 Route::get('/', function () {
-    return view('welcome');
+    return response()->json([
+        'service' => 'STJ API',
+        'status' => 'ok',
+    ]);
 });
 
 Route::get('/api/prueba', function () {
