@@ -630,12 +630,17 @@ class OrderReferenceService
             }
 
             $now = now();
+            $detailContext = DB::table('stj_pedidos_detalle')
+                ->where('car_ref', (string) $order->ppa_ref)
+                ->where('car_pais', (int) $order->ped_id_pais)
+                ->orderByDesc('car_id')
+                ->first(['car_sesion', 'car_usuario']);
             $lineId = DB::table('stj_pedidos_detalle')->insertGetId([
                 'car_pais' => (int) $order->ped_id_pais,
                 'car_tipo' => (string) $order->ped_checkout,
                 'car_accion' => 'AGREGADO',
-                'car_sesion' => $order->ped_sesion,
-                'car_usuario' => $order->ped_user,
+                'car_sesion' => $detailContext?->car_sesion,
+                'car_usuario' => $detailContext?->car_usuario,
                 'car_fecha' => $now,
                 'car_producto' => $product['id'],
                 'car_precio' => $product['price'],
