@@ -424,6 +424,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/orders/shipping-management', [DashboardOrderReferenceController::class, 'updateShippingManagement']);
         Route::post('/orders/status-management/lookup', [DashboardOrderReferenceController::class, 'statusManagement']);
         Route::post('/orders/status-management', [DashboardOrderReferenceController::class, 'updateStatusManagement']);
+        Route::post('/orders/product-management', [DashboardOrderReferenceController::class, 'addProductManagement']);
         Route::post('/orders/lines/{line}', [DashboardOrderReferenceController::class, 'updateLine']);
         Route::post('/orders/process', [DashboardOrderReferenceController::class, 'process']);
         Route::post('/orders/packed-pickup', [DashboardOrderReferenceController::class, 'markPackedForPickup']);

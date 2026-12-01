@@ -573,6 +573,131 @@ class OrderReferenceService
         });
     }
 
+    public function addProductManagement(string $reference, array $data, array $actor = []): array
+    {
+        $this->ensureRootActor($actor);
+        $reference = trim($reference);
+
+        return DB::transaction(function () use ($reference, $data, $actor) {
+            $order = DB::table('stj_pedidos as orders')
+                ->join('stj_pedidos_pago as payment', function ($join) {
+                    $join->on('payment.ppa_pedido', '=', 'orders.ped_id')
+                        ->where('payment.ppa_estado', '=', 'APROBADA');
+                })
+                ->leftJoin('stj_pedidos_direccion as shipping', 'shipping.pdi_pedido', '=', 'orders.ped_id')
+                ->where('payment.ppa_ref', $reference)
+                ->select([
+                    'orders.*',
+                    'payment.ppa_id',
+                    'payment.ppa_ref',
+                    'payment.ppa_tipo',
+                    'payment.ppa_monto',
+                    'shipping.pdi_costo_envio_final',
+                ])
+                ->lockForUpdate()
+                ->first();
+
+            if (! $order) {
+                throw ValidationException::withMessages([
+                    'reference' => 'No se encontro un pedido con pago aprobado para la referencia STJ indicada.',
+                ]);
+            }
+            if ((string) $order->ped_estatus !== 'RECIBIDO') {
+                throw ValidationException::withMessages([
+                    'order' => 'Solo se pueden agregar productos a pedidos en estado RECIBIDO.',
+                ]);
+            }
+
+            $product = $this->resolveActiveProduct((string) $data['sku'], (int) $order->ped_id_pais);
+            $size = trim((string) $data['size']);
+            $this->ensureValidSize($product, $size);
+            $quantity = (int) $data['quantity'];
+            $discount = round((float) ($data['discount'] ?? 0), 2);
+            $newSubtotal = $this->subtotalAfterPercentageDiscount($product['price'], $quantity, $discount);
+
+            if (strtoupper((string) $order->ppa_tipo) === 'TARJETA') {
+                $currentSubtotal = collect($this->products((string) $order->ppa_ref, (int) $order->ped_id_pais))
+                    ->sum(fn (array $item) => (float) ($item['chargedSubtotal'] ?? 0));
+                $shipping = (string) $order->ped_checkout === 'DOMICILIO'
+                    ? (float) ($order->pdi_costo_envio_final ?? 0)
+                    : 0.0;
+                $candidateTotal = round($currentSubtotal + $newSubtotal + $shipping, 2);
+                if (round($candidateTotal - (float) $order->ppa_monto, 2) > self::CARD_AMOUNT_INCREASE_TOLERANCE) {
+                    throw ValidationException::withMessages([
+                        'product' => 'No se puede agregar el producto porque el detalle superaria el monto aprobado en la tarjeta.',
+                    ]);
+                }
+            }
+
+            $now = now();
+            $lineId = DB::table('stj_pedidos_detalle')->insertGetId([
+                'car_pais' => (int) $order->ped_id_pais,
+                'car_tipo' => (string) $order->ped_checkout,
+                'car_accion' => 'AGREGADO',
+                'car_sesion' => $order->ped_sesion,
+                'car_usuario' => $order->ped_user,
+                'car_fecha' => $now,
+                'car_producto' => $product['id'],
+                'car_precio' => $product['price'],
+                'car_talla' => $size,
+                'car_cantidad' => $quantity,
+                'car_descuento' => $discount,
+                'car_promocion' => null,
+                'car_promocion_id' => null,
+                'car_ref' => (string) $order->ppa_ref,
+                'car_total_facturado' => null,
+                'car_descuento_final' => null,
+                'car_estilo_final' => null,
+                'car_talla_final' => null,
+                'car_modificar' => 'SI',
+                'car_a_usuario' => $this->actorName($actor),
+                'car_a_ip' => $actor['ip'] ?? Request::ip(),
+                'car_a_generales' => 'Producto agregado manualmente desde Pedidos / Gestiones',
+                'car_a_fecha' => $now,
+                'car_a_version' => 1,
+                'car_origen' => 1,
+                'car_selected' => 1,
+            ], 'car_id');
+
+            $created = $this->editableLine((int) $lineId);
+            DB::table('stj_pedidos_gestiones_log')->insert([
+                'pgl_uuid' => (string) Str::uuid(),
+                'pgl_pedido_id' => (int) $order->ped_id,
+                'pgl_pago_id' => (int) $order->ppa_id,
+                'pgl_referencia' => (string) $order->ppa_ref,
+                'pgl_pais_id' => (int) $order->ped_id_pais,
+                'pgl_accion' => 'AGREGAR_PRODUCTO',
+                'pgl_entidad' => 'stj_pedidos_detalle',
+                'pgl_registro_id' => (int) $lineId,
+                'pgl_estado_anterior' => (string) $order->ped_estatus,
+                'pgl_estado_nuevo' => (string) $order->ped_estatus,
+                'pgl_datos_anteriores' => null,
+                'pgl_datos_nuevos' => $this->json($created),
+                'pgl_motivo' => 'Producto agregado manualmente al pedido',
+                'pgl_usuario_id' => isset($actor['id']) ? (string) $actor['id'] : null,
+                'pgl_usuario_nombre' => $actor['name'] ?? $actor['username'] ?? null,
+                'pgl_usuario_correo' => $actor['email'] ?? null,
+                'pgl_usuario_permisos' => $this->json($actor['permissions'] ?? []),
+                'pgl_ip' => $actor['ip'] ?? Request::ip(),
+                'pgl_user_agent' => isset($actor['userAgent']) ? mb_substr((string) $actor['userAgent'], 0, 500) : null,
+                'pgl_origen' => 'stj-dashboard',
+                'pgl_fecha' => $now,
+            ]);
+
+            return [
+                'order' => $this->normalizeStatusManagement($this->statusManagementOrder((string) $order->ped_id)),
+                'product' => [
+                    ...$product,
+                    'size' => $size,
+                    'quantity' => $quantity,
+                    'discount' => $discount,
+                    'subtotal' => $newSubtotal,
+                    'lineId' => (int) $lineId,
+                ],
+            ];
+        });
+    }
+
     /**
      * @param  array<string, mixed>  $data
      */
@@ -1949,7 +2074,7 @@ class OrderReferenceService
                     ->whereRaw('pay.ppa_id = (SELECT spp.ppa_id FROM stj_pedidos_pago spp WHERE spp.ppa_pedido = p.ped_id ORDER BY spp.ppa_id DESC LIMIT 1)');
             })
             ->leftJoin('stj_paises as country', 'country.pai_id', '=', 'p.ped_id_pais')
-            ->select(['p.ped_id', 'p.ped_id_pais', 'p.ped_estatus', 'p.ped_checkout', 'p.ped_fecha', 'pay.ppa_id', 'pay.ppa_ref', 'pay.ppa_estado'])
+            ->select(['p.ped_id', 'p.ped_id_pais', 'p.ped_estatus', 'p.ped_checkout', 'p.ped_fecha', 'pay.ppa_id', 'pay.ppa_ref', 'pay.ppa_estado', 'pay.ppa_tipo'])
             ->addSelect(DB::raw('country.pai_nombre AS country_name'));
         if (ctype_digit($search)) $query->where('p.ped_id', (int) $search);
         else $query->whereExists(function ($subquery) use ($search) {
@@ -1965,7 +2090,7 @@ class OrderReferenceService
         return ['orderId' => (int) $order->ped_id, 'reference' => (string) ($order->ppa_ref ?? ''),
             'countryId' => $order->ped_id_pais !== null ? (int) $order->ped_id_pais : null, 'country' => (string) ($order->country_name ?? ''),
             'checkout' => (string) ($order->ped_checkout ?? ''), 'createdAt' => (string) ($order->ped_fecha ?? ''),
-            'paymentStatus' => (string) ($order->ppa_estado ?? ''), 'status' => (string) $order->ped_estatus,
+            'paymentStatus' => (string) ($order->ppa_estado ?? ''), 'paymentType' => (string) ($order->ppa_tipo ?? ''), 'status' => (string) $order->ped_estatus,
             'allowedStatuses' => $this->orderStatusValues()];
     }
 
