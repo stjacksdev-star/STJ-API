@@ -19,7 +19,7 @@ class ProductDetailAvailabilityService
         private readonly ?StorefrontPromotionResolver $promotionResolver = null,
     ) {}
 
-    public function forCountryAndSlug(string $countryCode, string $slug, ?string $storeCode = null, string $scope = 'product_detail', ?string $checkoutType = null): ?array
+    public function forCountryAndSlug(string $countryCode, string $slug, ?string $storeCode = null, string $scope = 'product_detail', ?string $checkoutType = null, bool $includeSharedDeliveryStore = false): ?array
     {
         $country = $this->resolveCountry($countryCode);
         $productId = $this->extractProductId($slug);
@@ -100,6 +100,9 @@ class ProductDetailAvailabilityService
                 $checkoutType,
             ),
         ];
+        $sharedDeliveryStoreName = $includeSharedDeliveryStore
+            ? $this->sharedDeliveryStoreName((int) $country->pai_id, $countryCode, $activeStoreCode, $checkoutType)
+            : null;
 
         return [
             'product' => $this->normalizeProduct($product),
@@ -120,6 +123,7 @@ class ProductDetailAvailabilityService
                 (int) $product->pro_id,
                 (string) $product->pro_codigo,
                 $checkoutType,
+                $sharedDeliveryStoreName,
             ),
             'message' => $providerResult['ok']
                 ? null
@@ -173,7 +177,7 @@ class ProductDetailAvailabilityService
         };
     }
 
-    private function buildSizes(string $declaredSizes, array $rows, string $activeStoreCode, string $countryCode, array $storeNames, int $countryId, int $productId, string $sku, ?string $checkoutType): array
+    private function buildSizes(string $declaredSizes, array $rows, string $activeStoreCode, string $countryCode, array $storeNames, int $countryId, int $productId, string $sku, ?string $checkoutType, ?string $sharedDeliveryStoreName = null): array
     {
         $orderedSizes = collect(explode(',', $declaredSizes))
             ->map(fn ($size) => trim($size))
@@ -191,7 +195,7 @@ class ProductDetailAvailabilityService
             ->values();
 
         return $sizes
-            ->map(function (string $size) use ($rows, $activeStoreCode, $countryCode, $storeNames, $countryId, $productId, $sku, $checkoutType) {
+            ->map(function (string $size) use ($rows, $activeStoreCode, $countryCode, $storeNames, $countryId, $productId, $sku, $checkoutType, $sharedDeliveryStoreName) {
                 $sizeRows = collect($rows)->filter(fn (array $row) => trim((string) $row['talla']) === $size);
                 $activeRow = $sizeRows->first(fn (array $row) => trim((string) $row['codTienda']) === $activeStoreCode);
                 $activeQuantity = max(0, (int) ($activeRow['existencia'] ?? 0));
@@ -205,6 +209,14 @@ class ProductDetailAvailabilityService
                     ])
                     ->values()
                     ->all();
+
+                if ($sharedDeliveryStoreName !== null && $activeQuantity > 0) {
+                    array_unshift($alternativeStores, [
+                        'code' => $activeStoreCode,
+                        'name' => $sharedDeliveryStoreName,
+                        'quantity' => $activeQuantity,
+                    ]);
+                }
 
                 return [
                     'size' => $size,
@@ -348,5 +360,25 @@ class ProductDetailAvailabilityService
         }
 
         return trim((string) ($storeName ?: $storeCode));
+    }
+
+    private function sharedDeliveryStoreName(int $countryId, string $countryCode, string $activeStoreCode, ?string $checkoutType): ?string
+    {
+        $isStorePickup = in_array(strtoupper(trim((string) $checkoutType)), ['T', 'TIENDA'], true);
+        $domicilioCode = trim((string) config("inventory.domicilio_store_by_country.{$countryCode}", ''));
+        if ($isStorePickup || $domicilioCode === '' || $activeStoreCode !== $domicilioCode) {
+            return null;
+        }
+
+        $query = DB::table('stj_tiendas')
+            ->where('tie_pais', $countryId)
+            ->where('tie_codigo', $activeStoreCode);
+        if (Schema::hasColumn('stj_tiendas', 'tie_productos')) {
+            $query->where('tie_productos', 1);
+        }
+
+        $name = trim((string) $query->value('tie_nombre'));
+
+        return $name !== '' ? $name : null;
     }
 }

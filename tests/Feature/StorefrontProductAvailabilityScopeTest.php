@@ -21,7 +21,7 @@ class StorefrontProductAvailabilityScopeTest extends TestCase
         $availability = Mockery::mock(ProductDetailAvailabilityService::class);
         $availability->shouldReceive('forCountryAndSlug')
             ->once()
-            ->with('sv', 'producto-10', null, 'product_list')
+            ->with('sv', 'producto-10', null, 'product_list', null, true)
             ->andReturn([
                 'product' => ['id' => 10],
                 'sizes' => [],
@@ -37,7 +37,7 @@ class StorefrontProductAvailabilityScopeTest extends TestCase
         $availability = Mockery::mock(ProductDetailAvailabilityService::class);
         $availability->shouldReceive('forCountryAndSlug')
             ->once()
-            ->with('sv', 'producto-10', null, 'product_detail')
+            ->with('sv', 'producto-10', null, 'product_detail', null, true)
             ->andReturn([
                 'product' => ['id' => 10],
                 'sizes' => [],
