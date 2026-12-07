@@ -89,12 +89,20 @@ class ProductDetailAvailabilityCountryIsolationTest extends TestCase
         $crWebResult = $service->forCountryAndSlug('cr', 'producto-10', '1', 'product_detail', 'DOMICILIO', true);
         $crMobileResult = $service->forCountryAndSlug('cr', 'producto-10', '1', 'product_detail', 'DOMICILIO');
         $crPickupResult = $service->forCountryAndSlug('cr', 'producto-10', '1', 'product_detail', 'TIENDA', true);
+        $crEscazuResult = $service->forCountryAndSlug('cr', 'producto-10', '2', 'product_detail', 'TIENDA', true);
 
         $this->assertSame(['1', '2'], array_column($crWebResult['sizes'][0]['alternativeStores'], 'code'));
         $this->assertSame(['Curridabat', 'Escazu'], array_column($crWebResult['sizes'][0]['alternativeStores'], 'name'));
+        $this->assertSame(['TIENDA', 'TIENDA'], array_column($crWebResult['sizes'][0]['alternativeStores'], 'fulfillmentType'));
         $this->assertSame(6, $crWebResult['sizes'][0]['totalQuantity']);
         $this->assertSame(['2'], array_column($crMobileResult['sizes'][0]['alternativeStores'], 'code'));
-        $this->assertSame(['2'], array_column($crPickupResult['sizes'][0]['alternativeStores'], 'code'));
+        $this->assertSame(['1', '2'], array_column($crPickupResult['sizes'][0]['alternativeStores'], 'code'));
+        $this->assertSame(['Domicilio', 'Escazu'], array_column($crPickupResult['sizes'][0]['alternativeStores'], 'name'));
+        $this->assertSame(['DOMICILIO', 'TIENDA'], array_column($crPickupResult['sizes'][0]['alternativeStores'], 'fulfillmentType'));
+        $this->assertSame(['1', '1'], array_column($crEscazuResult['sizes'][0]['alternativeStores'], 'code'));
+        $this->assertSame(['Domicilio', 'Curridabat'], array_column($crEscazuResult['sizes'][0]['alternativeStores'], 'name'));
+        $this->assertSame(['DOMICILIO', 'TIENDA'], array_column($crEscazuResult['sizes'][0]['alternativeStores'], 'fulfillmentType'));
+        $this->assertSame(6, $crEscazuResult['sizes'][0]['totalQuantity']);
     }
 
     protected function tearDown(): void
