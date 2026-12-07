@@ -146,7 +146,7 @@ class StorefrontNavigationTest extends TestCase
         }
 
         $availability = Mockery::mock(ProductListAvailabilityService::class);
-        $availability->shouldReceive('summarize')->twice()
+        $availability->shouldReceive('summarize')->times(3)
             ->with('zz', Mockery::on(fn ($products) => in_array(['pro_codigo' => 'P-30'], $products, true)), '019')
             ->andReturn([
                 'availabilityBySku' => [
@@ -166,12 +166,19 @@ class StorefrontNavigationTest extends TestCase
                 ['value' => '8', 'label' => '8'],
             ]);
 
-        $this->getJson('/api/storefront/catalog/zz?facets=1&store=019&sizes[]=8&characters[]=bluey&page=2')
+        $this->getJson('/api/storefront/catalog/zz?facets=1&store=019&sizes%5B0%5D=8&characters%5B0%5D=bluey&page=2')
             ->assertOk()
             ->assertJsonPath('data.search.total', 1)
             ->assertJsonPath('data.pagination.currentPage', 1)
             ->assertJsonCount(1, 'data.products')
             ->assertJsonPath('data.products.0.id', 30);
+
+        $this->getJson('/api/storefront/catalog/zz?facets=1&store=019&sizes%5B0%5D=4&sizes%5B1%5D=8&characters%5B0%5D=bluey')
+            ->assertOk()
+            ->assertJsonPath('data.filters.active.sizes', ['4', '8'])
+            ->assertJsonPath('data.search.total', 2)
+            ->assertJsonPath('data.products.0.id', 2)
+            ->assertJsonPath('data.products.1.id', 30);
     }
 
     private function createSchema(): void
