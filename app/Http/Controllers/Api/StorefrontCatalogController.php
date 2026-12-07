@@ -13,6 +13,13 @@ class StorefrontCatalogController extends BaseController
 
     public function index(Request $request, string $country)
     {
+        $facets = $request->validate([
+            'sizes' => ['sometimes', 'array', 'list', 'max:30'],
+            'sizes.*' => ['string', 'max:100'],
+            'characters' => ['sometimes', 'array', 'list', 'max:30'],
+            'characters.*' => ['string', 'max:100'],
+        ]);
+
         return $this->success(
             $this->storefrontCatalogService->forCountry($country, $request->string('q')->toString(), [
                 'group' => $request->string('group')->toString(),
@@ -23,6 +30,10 @@ class StorefrontCatalogController extends BaseController
                 'sort' => $request->string('sort')->toString(),
                 'promo' => $request->boolean('promo'),
                 'store' => $request->string('store')->toString(),
+                'checkoutType' => $request->string('checkoutType')->toString(),
+                'withFacets' => $request->boolean('facets'),
+                'sizes' => $facets['sizes'] ?? [],
+                'characters' => $facets['characters'] ?? [],
                 'page' => max(1, $request->integer('page', 1)),
             ]),
             'Catalogo del storefront obtenido'

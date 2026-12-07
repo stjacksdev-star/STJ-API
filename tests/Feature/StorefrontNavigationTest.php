@@ -129,6 +129,51 @@ class StorefrontNavigationTest extends TestCase
         $this->assertSame(1, $result['pagination']['total']);
     }
 
+    public function test_web_catalog_combines_available_sizes_and_characters_before_pagination(): void
+    {
+        DB::table('stj_productos')->where('pro_id', 1)->update(['pro_personaje' => 'Bluey', 'pro_tallas' => '8']);
+        DB::table('stj_productos')->where('pro_id', 2)->update(['pro_personaje' => '  BLUEY  ']);
+        DB::table('stj_productos')->where('pro_id', 5)->update(['pro_personaje' => 'Spidey']);
+
+        foreach (range(6, 30) as $id) {
+            DB::table('stj_productos')->insert([
+                'pro_id' => $id, 'pro_codigo' => "P-{$id}", 'pro_categoria' => 5, 'pro_sub_categoria' => 10,
+                'pro_estatus' => 'ACTIVO', 'pro_personaje' => $id === 30 ? 'Bluey' : null,
+            ]);
+            DB::table('stj_producto_pais')->insert([
+                'ppa_id' => $id, 'ppa_pais' => 99, 'ppa_producto' => $id, 'ppa_estado' => 'ACTIVO',
+            ]);
+        }
+
+        $availability = Mockery::mock(ProductListAvailabilityService::class);
+        $availability->shouldReceive('summarize')->twice()
+            ->with('zz', Mockery::on(fn ($products) => in_array(['pro_codigo' => 'P-30'], $products, true)), '019')
+            ->andReturn([
+                'availabilityBySku' => [
+                    'P-2' => ['availableSizes' => ['4'], 'hasStock' => true],
+                    'P-5' => ['availableSizes' => ['8'], 'hasStock' => true],
+                    'P-30' => ['availableSizes' => ['8'], 'hasStock' => true],
+                ],
+                'activeStoreCode' => '019',
+                'usedSource' => 'test',
+            ]);
+        $this->instance(ProductListAvailabilityService::class, $availability);
+
+        $this->getJson('/api/storefront/catalog/zz?facets=1&store=019&characters[]=bluey')
+            ->assertOk()
+            ->assertJsonPath('data.filters.facets.sizes', [
+                ['value' => '4', 'label' => '4'],
+                ['value' => '8', 'label' => '8'],
+            ]);
+
+        $this->getJson('/api/storefront/catalog/zz?facets=1&store=019&sizes[]=8&characters[]=bluey&page=2')
+            ->assertOk()
+            ->assertJsonPath('data.search.total', 1)
+            ->assertJsonPath('data.pagination.currentPage', 1)
+            ->assertJsonCount(1, 'data.products')
+            ->assertJsonPath('data.products.0.id', 30);
+    }
+
     private function createSchema(): void
     {
         Schema::create('stj_paises', function (Blueprint $table) {
@@ -160,6 +205,7 @@ class StorefrontNavigationTest extends TestCase
             $table->text('pro_descripcion')->nullable();
             $table->string('pro_marca')->nullable();
             $table->string('pro_tags')->nullable();
+            $table->string('pro_personaje')->nullable();
             $table->string('pro_oc_categoria')->nullable();
             $table->string('pro_tallas')->nullable();
             $table->string('pro_thumbs')->nullable();
