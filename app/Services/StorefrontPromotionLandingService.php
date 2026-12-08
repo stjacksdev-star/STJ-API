@@ -2,10 +2,12 @@
 
 namespace App\Services;
 
+use App\Support\ProductInventoryFacets;
 use App\Support\StorefrontImageUrl;
 use App\Support\StorefrontProductExclusions;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -88,12 +90,29 @@ class StorefrontPromotionLandingService
             $baseQuery->where('subcategory.sca_nombre', $category);
         }
 
+        $storeCode = $this->activeStoreCode((int) $promotion->pai_id, (string) $promotion->pai_codigo, $filters);
+        $availability = null;
+        if ($channel === 'APP' && ($filters['withInventoryFacets'] ?? false)) {
+            $candidates = (clone $baseQuery)->get(['product.pro_id', 'product.pro_codigo', 'product.pro_personaje']);
+            $availability = $this->facetAvailability(strtolower((string) $promotion->pai_codigo), $storeCode, $candidates);
+            [$facets, $matches] = ProductInventoryFacets::filter(
+                $candidates,
+                $availability['availabilityBySku'],
+                $filters['sizes'] ?? [],
+                $filters['characters'] ?? [],
+            );
+
+            $filterOptions += $facets;
+            if ($matches->count() !== $candidates->count()) {
+                $baseQuery->whereIntegerInRaw('product.pro_id', $matches->pluck('pro_id'));
+            }
+        }
+
         if ($sort === 'featured') {
             $this->applyLocalAvailabilitySort(
                 $baseQuery,
                 (int) $promotion->pai_id,
-                (string) $promotion->pai_codigo,
-                $filters,
+                $storeCode,
             );
         }
 
@@ -118,14 +137,10 @@ class StorefrontPromotionLandingService
             ])
             ->paginate($perPage, ['*'], 'page', $page);
 
-        $availability = $this->availabilityService->summarize(
+        $availability ??= $this->availabilityService->summarize(
             strtolower((string) $promotion->pai_codigo),
             $paginator->getCollection()->all(),
-            $this->activeStoreCode(
-                (int) $promotion->pai_id,
-                (string) $promotion->pai_codigo,
-                $filters,
-            ),
+            $storeCode,
         );
         $availabilityBySku = $availability['availabilityBySku'] ?? [];
         $currency = $this->currency((string) $promotion->pai_codigo);
@@ -240,6 +255,27 @@ class StorefrontPromotionLandingService
                 'usedSource' => $availability['usedSource'] ?? null,
             ],
         ];
+    }
+
+    private function facetAvailability(string $countryCode, string $storeCode, Collection $products): array
+    {
+        $availability = ['availabilityBySku' => [], 'activeStoreCode' => $storeCode ?: null, 'usedSource' => null];
+        if ($storeCode === '') {
+            return $availability;
+        }
+
+        foreach ($products->pluck('pro_codigo')->unique()->values()->chunk(250) as $codes) {
+            $batch = $this->availabilityService->summarize(
+                $countryCode,
+                $codes->map(fn ($code) => ['pro_codigo' => $code])->all(),
+                $storeCode,
+            );
+
+            $availability['availabilityBySku'] += $batch['availabilityBySku'] ?? [];
+            $availability['usedSource'] = $batch['usedSource'] ?? null;
+        }
+
+        return $availability;
     }
 
     private function promotionScope(object $promotion, array $filters): array
@@ -372,10 +408,8 @@ class StorefrontPromotionLandingService
     private function applyLocalAvailabilitySort(
         Builder $query,
         int $countryId,
-        string $countryCode,
-        array $filters,
+        string $storeCode,
     ): void {
-        $storeCode = $this->activeStoreCode($countryId, $countryCode, $filters);
         if ($storeCode === '') {
             return;
         }

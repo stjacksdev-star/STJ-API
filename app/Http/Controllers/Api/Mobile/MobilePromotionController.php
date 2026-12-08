@@ -41,6 +41,11 @@ class MobilePromotionController extends Controller
             'brand' => ['nullable', 'string', 'max:100'],
             'gender' => ['nullable', 'string', 'max:100'],
             'catalogGender' => ['nullable', 'string', 'max:100'],
+            'withInventoryFacets' => ['sometimes', 'boolean'],
+            'sizes' => ['sometimes', 'array', 'list', 'max:30'],
+            'sizes.*' => ['string', 'max:100'],
+            'characters' => ['sometimes', 'array', 'list', 'max:30'],
+            'characters.*' => ['string', 'max:100'],
             'category' => ['nullable', 'string', 'max:100'],
             'sort' => ['nullable', Rule::in(['featured', 'discount_desc', 'discount_asc', 'newest', 'price_asc', 'price_desc'])],
         ]);
@@ -56,6 +61,9 @@ class MobilePromotionController extends Controller
             'checkoutType' => strtoupper((string) ($data['tipoServicio'] ?? 'DOMICILIO')),
             'storeCode' => (string) $data['codigoTienda'],
             'channel' => 'APP',
+            'withInventoryFacets' => (bool) ($data['withInventoryFacets'] ?? false),
+            'sizes' => $data['sizes'] ?? [],
+            'characters' => $data['characters'] ?? [],
             'platform' => strtoupper((string) ($data['plataforma'] ?? '')),
         ]);
 
