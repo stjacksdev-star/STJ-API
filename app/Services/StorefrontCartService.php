@@ -11,6 +11,7 @@ use App\Models\StorefrontCustomer;
 use App\Models\StorefrontVisitor;
 use App\Support\StorefrontImageUrl;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -72,6 +73,7 @@ class StorefrontCartService
                 if ($lines->isEmpty()) {
                     throw ValidationException::withMessages(['cart' => 'El carrito no tiene lineas para validar.']);
                 }
+                $this->assertGiftBoxesHaveCompanionProduct($lines);
                 $fulfillment = ['method' => $cart->car_tipo === 'TIENDA' ? 'store_pickup' : 'home_delivery', 'storeCode' => (string) $cart->car_tienda_codigo_snapshot];
                 $items = $lines->map(fn ($line) => ['key' => $line->getKey(), 'sku' => (string) $line->cad_ref, 'name' => (string) $line->cad_ref, 'size' => (string) $line->cad_talla, 'quantity' => (int) $line->cad_cantidad])->all();
                 $validation = $this->checkoutValidation->validate($countryCode, $fulfillment, $items);
@@ -364,6 +366,7 @@ class StorefrontCartService
             if ($lines->isEmpty()) {
                 throw ValidationException::withMessages(['cart' => 'Selecciona al menos un producto para continuar.']);
             }
+            $this->assertGiftBoxesHaveCompanionProduct($lines);
             $validation = $this->checkoutValidation->validate($countryCode, [
                 'method' => $cart->car_tipo === 'TIENDA' ? 'store_pickup' : 'home_delivery',
                 'storeCode' => (string) $cart->car_tienda_codigo_snapshot,
@@ -408,6 +411,9 @@ class StorefrontCartService
         return $this->write('ADD_ITEM', $input['operation_uuid'], $input, $countryCode, $visitor, $customer,
             function (StorefrontCart $cart) use ($input, $visitor, $customer) {
                 $commercial = $this->commercial($cart, $input);
+                if ($this->isGiftBoxProduct((int) $commercial['productId'])) {
+                    $this->assertCartHasCompanionProduct($cart);
+                }
                 $line = StorefrontCartItem::query()->where('cad_carrito_id', $cart->getKey())
                     ->where('cad_ref', $commercial['sku'])->where('cad_talla', $commercial['size'])->lockForUpdate()->first();
                 $old = $line ? $this->auditLine($line) : null;
@@ -488,9 +494,20 @@ class StorefrontCartService
         return $this->write('SYNC', $input['operation_uuid'], $input, $countryCode, $visitor, $customer,
             function (StorefrontCart $cart) use ($input, $visitor, $customer) {
                 $alerts = [];
-                foreach ($input['items'] as $item) {
+                $giftBoxProductIds = DB::table('stj_productos')
+                    ->whereIn('pro_id', collect($input['items'])->pluck('product_id')->all())
+                    ->where('pro_categoria', $this->giftBoxCategoryId())
+                    ->pluck('pro_id')
+                    ->map(fn ($id) => (int) $id);
+                $items = collect($input['items'])
+                    ->sortBy(fn (array $item) => $giftBoxProductIds->contains((int) $item['product_id']) ? 1 : 0);
+
+                foreach ($items as $item) {
                     try {
                         $commercial = $this->commercial($cart, $item);
+                        if ($this->isGiftBoxProduct((int) $commercial['productId'])) {
+                            $this->assertCartHasCompanionProduct($cart);
+                        }
                         $quantity = min((int) $item['quantity'], $commercial['available'], 99);
                         if ($quantity < 1) {
                             $alerts[] = ['type' => 'ITEM_REJECTED', 'message' => "{$commercial['sku']} sin inventario."];
@@ -847,7 +864,7 @@ class StorefrontCartService
     private function payload(StorefrontCart $cart, array $alerts = []): array
     {
         $cart->load('items');
-        $products = DB::table('stj_productos')->whereIn('pro_id', $cart->items->pluck('cad_producto_id'))->get(['pro_id', 'pro_nombre', 'pro_marca', 'pro_thumbs'])->keyBy('pro_id');
+        $products = DB::table('stj_productos')->whereIn('pro_id', $cart->items->pluck('cad_producto_id'))->get(['pro_id', 'pro_nombre', 'pro_marca', 'pro_thumbs', 'pro_categoria'])->keyBy('pro_id');
         $countryCode = strtolower((string) DB::table('stj_paises')->where('pai_id', $cart->car_pais_id)->value('pai_codigo'));
         $fulfillment = $this->context($cart);
         $eligibleItems = $cart->items
@@ -898,6 +915,7 @@ class StorefrontCartService
                 'key' => $countryCode.':'.$item->cad_ref.':'.$item->cad_talla,
                 'countryCode' => $countryCode,
                 'productId' => (int) $item->cad_producto_id,
+                'isGiftBox' => (int) ($products[$item->cad_producto_id]->pro_categoria ?? 0) === $this->giftBoxCategoryId(),
                 'name' => $products[$item->cad_producto_id]->pro_nombre ?? $item->cad_ref,
                 'brand' => $products[$item->cad_producto_id]->pro_marca ?? '',
                 'imageUrl' => StorefrontImageUrl::image($products[$item->cad_producto_id]->pro_thumbs ?? null, 'p100'),
@@ -941,6 +959,63 @@ class StorefrontCartService
             'DOP' => 'RD$',
             default => '$',
         };
+    }
+
+    private function assertCartHasCompanionProduct(StorefrontCart $cart): void
+    {
+        $productIds = $cart->items()->pluck('cad_producto_id');
+        if ($this->hasNonGiftBoxProduct($productIds)) {
+            return;
+        }
+
+        $this->giftBoxCompanionError();
+    }
+
+    private function assertGiftBoxesHaveCompanionProduct(Collection $lines): void
+    {
+        $productIds = $lines->pluck('cad_producto_id')->map(fn ($id) => (int) $id)->unique();
+        $giftBoxIds = DB::table('stj_productos')
+            ->whereIn('pro_id', $productIds->all())
+            ->where('pro_categoria', $this->giftBoxCategoryId())
+            ->pluck('pro_id')
+            ->map(fn ($id) => (int) $id);
+
+        if ($giftBoxIds->isEmpty() || $this->hasNonGiftBoxProduct($productIds)) {
+            return;
+        }
+
+        $this->giftBoxCompanionError();
+    }
+
+    private function hasNonGiftBoxProduct(iterable $productIds): bool
+    {
+        return DB::table('stj_productos')
+            ->whereIn('pro_id', collect($productIds)->map(fn ($id) => (int) $id)->filter()->unique()->all())
+            ->where(function ($query) {
+                $query->whereNull('pro_categoria')
+                    ->orWhere('pro_categoria', '<>', $this->giftBoxCategoryId());
+            })
+            ->exists();
+    }
+
+    private function isGiftBoxProduct(int $productId): bool
+    {
+        return DB::table('stj_productos')
+            ->where('pro_id', $productId)
+            ->where('pro_categoria', $this->giftBoxCategoryId())
+            ->exists();
+    }
+
+    private function giftBoxCategoryId(): int
+    {
+        return (int) config('storefront.gift_box_category_id', 17);
+    }
+
+    private function giftBoxCompanionError(): never
+    {
+        throw ValidationException::withMessages([
+            'gift_box' => 'No está permitido comprar cajas de regalo sin agregar otros productos.',
+        ]);
     }
 
     private function cartCouponService(): StorefrontCartCouponService
