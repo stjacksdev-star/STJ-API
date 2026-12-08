@@ -81,6 +81,26 @@ class BirthdayCouponServiceTest extends TestCase
         $this->assertSame(2, $summary['withoutTemplate']);
     }
 
+    public function test_it_rejects_empty_sentinel_and_invalid_birth_dates_before_generation(): void
+    {
+        Carbon::setTestNow('2026-12-31 00:05:00');
+        $this->template(1, 1, 'WEB');
+        DB::table('stj_usuarios')->insert([
+            $this->customer(1, 'valid@example.com', 'WEB', 1, '1990-12-31'),
+            $this->customer(2, 'sentinel@example.com', 'WEB', 1, '1969-12-31'),
+            $this->customer(3, 'zero-year@example.com', 'WEB', 1, '0000-12-31'),
+            $this->customer(4, 'empty@example.com', 'WEB', 1, ''),
+            $this->customer(5, 'null@example.com', 'WEB', 1, null),
+        ]);
+
+        $summary = app(BirthdayCouponService::class)->generateToday();
+
+        $this->assertSame(1, $summary['customers']);
+        $this->assertSame(1, $summary['generated']);
+        $this->assertDatabaseCount('stj_cupones', 1);
+        $this->assertDatabaseHas('stj_cupones', ['cup_correo' => 'valid@example.com']);
+    }
+
     private function template(int $id, int $country, string $channel): void
     {
         DB::table('stj_cupones_header')->insert([
@@ -94,9 +114,9 @@ class BirthdayCouponServiceTest extends TestCase
         ]);
     }
 
-    private function customer(int $id, string $email, string $channel, int $country): array
+    private function customer(int $id, string $email, string $channel, int $country, ?string $birthDate = '1990-09-14'): array
     {
         return ['usu_id' => $id, 'usu_nombre' => 'Cliente', 'usu_usuario' => $email, 'usu_correo' => $email,
-            'usu_fecha_nacimiento' => '1990-09-14', 'usu_tipo_login' => $channel, 'usu_pais_registro' => $country, 'usu_activo' => 1];
+            'usu_fecha_nacimiento' => $birthDate, 'usu_tipo_login' => $channel, 'usu_pais_registro' => $country, 'usu_activo' => 1];
     }
 }

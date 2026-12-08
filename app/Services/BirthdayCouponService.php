@@ -27,7 +27,9 @@ class BirthdayCouponService
             ->where('usu_pais_registro', '>', 0)
             ->whereMonth('usu_fecha_nacimiento', $now->month)
             ->whereDay('usu_fecha_nacimiento', $now->day)
-            ->get(['usu_id', 'usu_nombre', 'usu_usuario', 'usu_correo', 'usu_tipo_login', 'usu_pais_registro']);
+            ->get(['usu_id', 'usu_nombre', 'usu_usuario', 'usu_correo', 'usu_fecha_nacimiento', 'usu_tipo_login', 'usu_pais_registro'])
+            ->filter(fn (object $customer) => $this->validBirthDate($customer->usu_fecha_nacimiento, $now))
+            ->values();
 
         $summary = ['customers' => $customers->count(), 'generated' => 0, 'withoutTemplate' => 0, 'duplicates' => 0];
         foreach ($customers as $customer) {
@@ -128,6 +130,27 @@ class BirthdayCouponService
             ->where('h.che_para', self::TEMPLATE)
             ->whereYear('h.che_inicio', $now->year)
             ->exists();
+    }
+
+    private function validBirthDate(mixed $value, Carbon $now): bool
+    {
+        $birthDate = trim((string) $value);
+        if ($birthDate === '' || $birthDate === '1969-12-31'
+            || ! preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $birthDate, $parts)) {
+            return false;
+        }
+
+        $year = (int) $parts[1];
+        $month = (int) $parts[2];
+        $day = (int) $parts[3];
+        if (! checkdate($month, $day, $year)) {
+            return false;
+        }
+
+        $date = Carbon::create($year, $month, $day, 0, 0, 0, $now->timezone);
+
+        return $date->isBefore($now->copy()->startOfDay())
+            && $date->greaterThanOrEqualTo($now->copy()->subYears(120)->startOfDay());
     }
 
     private function uniqueCode(Carbon $now): string

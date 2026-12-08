@@ -50,7 +50,13 @@ class CouponAudienceEmailServiceTest extends TestCase
     public function test_birthday_coupon_uses_the_shared_storefront_email_template(): void
     {
         config()->set('services.storefront.web_url', 'https://stjecommerce.stjacks.com/{country}');
-        DB::table('stj_cupones_header')->where('che_id', 1)->update(['che_para' => 'CUMPLE']);
+        DB::table('stj_paises')->where('pai_id', 1)->update(['pai_codigo' => 'GT']);
+        DB::table('stj_categorias')->insert(['cat_id' => 1, 'cat_nombre' => 'Niñas']);
+        DB::table('stj_cupones_header')->where('che_id', 1)->update([
+            'che_para' => 'CUMPLE',
+            'che_tipo_productos' => 'GEN',
+            'che_genero' => 1,
+        ]);
         DB::table('stj_usuarios')->insert(['usu_id' => 1, 'usu_nombre' => 'Ana', 'usu_usuario' => 'vip@example.com', 'usu_correo' => 'vip@example.com']);
         Http::fake(['*' => Http::response(['data' => ['failed' => 0, 'succeeded' => 1]])]);
 
@@ -60,7 +66,9 @@ class CouponAudienceEmailServiceTest extends TestCase
         Http::assertSent(fn ($request) => str_contains($request['subject'], 'Feliz cumpleaños')
             && str_contains($request['html_body'], 'header-stjonline.png')
             && str_contains($request['html_body'], 'footer-stjonline.png')
-            && str_contains($request['html_body'], '¡Feliz cumpleaños, Ana!'));
+            && str_contains($request['html_body'], '¡Feliz cumpleaños, Ana!')
+            && str_contains($request['html_body'], 'Compra mínima requerida: GTQ 25')
+            && str_contains($request['html_body'], 'Aplica a productos de la categoría Niñas.'));
     }
 
     public function test_bounced_addresses_are_excluded_before_the_batch_limit(): void
