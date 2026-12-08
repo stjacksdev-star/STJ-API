@@ -6,7 +6,6 @@ use App\Services\Inventory\ExternalInventoryProvider;
 use App\Services\ProductDetailAvailabilityService;
 use App\Services\ProductListAvailabilityService;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Mockery\MockInterface;
@@ -14,8 +13,6 @@ use Tests\TestCase;
 
 class MobileProductEndpointTest extends TestCase
 {
-    use RefreshDatabase;
-
     protected function setUp(): void
     {
         parent::setUp();
@@ -50,6 +47,7 @@ class MobileProductEndpointTest extends TestCase
             $table->unsignedBigInteger('pro_categoria');
             $table->unsignedBigInteger('pro_sub_categoria');
             $table->string('pro_tallas')->nullable();
+            $table->string('pro_personaje')->nullable();
             $table->string('pro_denim_fit')->nullable();
         });
         Schema::create('stj_producto_pais', function (Blueprint $table) {
@@ -194,7 +192,7 @@ class MobileProductEndpointTest extends TestCase
                 ]);
         });
 
-        $this->postJson('/api/mobile/v1/catalog/products/filter?countryId=1', [
+        $this->postJson('/api/mobile/v1/catalog/products/filter?countryId=1&plataforma=IOS', [
             'categoria' => 5,
             'scat' => 10,
             'ordenamiento' => 'Más recientes',
@@ -220,6 +218,52 @@ class MobileProductEndpointTest extends TestCase
             ->assertJsonPath('existenciaTalla.1.existencia', 2);
     }
 
+    public function test_opt_in_category_facets_filter_stock_and_character_before_pagination(): void
+    {
+        DB::table('stj_productos')->where('pro_id', 100)->update(['pro_personaje' => 'Bluey']);
+        DB::table('stj_productos')->where('pro_id', 101)->update(['pro_personaje' => 'Spidey']);
+
+        $this->mock(ProductListAvailabilityService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('summarize')->twice()
+                ->with('sv', \Mockery::on(fn (array $products) => array_column($products, 'pro_codigo') === ['SKU-2', 'SKU-1']), '019')
+                ->andReturn([
+                    'availabilityBySku' => [
+                        'SKU-1' => ['hasStock' => true, 'availableSizes' => ['4', '06'], 'totalQuantity' => 2],
+                        'SKU-2' => ['hasStock' => true, 'availableSizes' => ['6'], 'totalQuantity' => 1],
+                    ],
+                    'availabilityRows' => [
+                        ['estilo' => 'SKU-1', 'talla' => '4', 'existencia' => 1],
+                        ['estilo' => 'SKU-1', 'talla' => '06', 'existencia' => 1],
+                        ['estilo' => 'SKU-2', 'talla' => '6', 'existencia' => 1],
+                    ],
+                ]);
+        });
+
+        $request = [
+            'categoria' => 5,
+            'scat' => 10,
+            'tienda' => '019',
+            'page' => 1,
+            'perPage' => 1,
+            'withInventoryFacets' => true,
+            'sizes' => ['4', '6'],
+        ];
+        $url = '/api/mobile/v1/catalog/products/filter?countryId=1&plataforma=IOS';
+
+        $this->postJson($url, $request)
+            ->assertOk()
+            ->assertJsonPath('pagination.total', 2)
+            ->assertJsonPath('records.0.sku', 'SKU-2')
+            ->assertJsonFragment(['value' => '06', 'label' => '06'])
+            ->assertJsonCount(1, 'existenciaTalla');
+
+        $this->postJson($url, $request + ['characters' => [' bluey ']])
+            ->assertOk()
+            ->assertJsonPath('pagination.total', 1)
+            ->assertJsonPath('records.0.sku', 'SKU-1')
+            ->assertJsonCount(2, 'existenciaTalla');
+    }
+
     public function test_category_filter_keeps_the_legacy_contract_without_pagination_parameters(): void
     {
         $this->mock(ProductListAvailabilityService::class, function (MockInterface $mock) {
@@ -237,7 +281,7 @@ class MobileProductEndpointTest extends TestCase
                 ]);
         });
 
-        $this->postJson('/api/mobile/v1/catalog/products/filter?countryId=1', [
+        $this->postJson('/api/mobile/v1/catalog/products/filter?countryId=1&plataforma=IOS', [
             'categoria' => 5,
             'scat' => 10,
             'ordenamiento' => 'Más recientes',
@@ -250,6 +294,7 @@ class MobileProductEndpointTest extends TestCase
             ->assertJsonPath('records.0.sku', 'SKU-1')
             ->assertJsonPath('records.0.hasStock', true)
             ->assertJsonMissingPath('pagination')
+            ->assertJsonMissingPath('filters')
             ->assertJsonMissingPath('category');
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\ProductInventoryFacets;
 use App\Support\StorefrontImageUrl;
 use App\Support\StorefrontProductExclusions;
 use App\Support\StorefrontProductSearch;
@@ -47,8 +48,8 @@ class StorefrontCatalogService
         $requestedPage = max(1, (int) ($filters['page'] ?? 1));
         $promoOnly = filter_var($filters['promo'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
-        $sizes = array_values(array_unique(array_filter(array_map($this->facetKey(...), $filters['sizes'] ?? []), 'strlen')));
-        $characters = array_values(array_unique(array_filter(array_map($this->facetKey(...), $filters['characters'] ?? []), 'strlen')));
+        $sizes = ProductInventoryFacets::selection($filters['sizes'] ?? []);
+        $characters = ProductInventoryFacets::selection($filters['characters'] ?? []);
         $withFacets = ($filters['withFacets'] ?? false) || $sizes !== [] || $characters !== [];
         $facets = ['sizes' => [], 'characters' => []];
 
@@ -129,7 +130,7 @@ class StorefrontCatalogService
             }
 
             $availability = $this->facetAvailability($country, $activeStore, $candidates);
-            [$facets, $matches] = $this->filterByFacets($candidates, $availability['availabilityBySku'], $sizes, $characters);
+            [$facets, $matches] = ProductInventoryFacets::filter($candidates, $availability['availabilityBySku'], $sizes, $characters);
         }
 
         $total = $withFacets ? $matches->count() : (clone $productsQuery)->count('p.pro_id');
@@ -292,54 +293,6 @@ class StorefrontCatalogService
         }
 
         return $availability;
-    }
-
-    private function filterByFacets(Collection $products, array $availability, array $sizes, array $characters): array
-    {
-        $sizeOptions = [];
-        $characterOptions = [];
-        $matches = $products->filter(function ($product) use ($availability, $sizes, $characters, &$sizeOptions, &$characterOptions) {
-            $sku = trim((string) $product->pro_codigo);
-            $productSizes = $availability[$sku]['availableSizes'] ?? [];
-            $character = Str::squish((string) $product->pro_personaje);
-            $characterKey = $this->facetKey($character);
-            $matchesSize = $sizes === [] || array_intersect($sizes, array_map($this->facetKey(...), $productSizes)) !== [];
-            $matchesCharacter = $characters === [] || in_array($characterKey, $characters, true);
-
-            // Keep alternatives within each facet available when selecting several values.
-            if ($matchesCharacter) {
-                foreach ($productSizes as $size) {
-                    $sizeOptions[$this->facetKey($size)] ??= $size;
-                }
-            }
-
-            if ($matchesSize && $characterKey !== '') {
-                $characterOptions[$characterKey] ??= $character;
-            }
-
-            return $matchesSize && $matchesCharacter;
-        });
-
-        return [[
-            'sizes' => $this->facetOptions($sizeOptions, $sizes),
-            'characters' => $this->facetOptions($characterOptions, $characters),
-        ], $matches];
-    }
-
-    private function facetOptions(array $options, array $selected): array
-    {
-        $options += array_combine($selected, $selected);
-        uasort($options, 'strnatcasecmp');
-
-        return collect($options)->map(fn ($label, $value) => [
-            'value' => (string) $value,
-            'label' => $label,
-        ])->values()->all();
-    }
-
-    private function facetKey(string $value): string
-    {
-        return Str::lower(Str::squish($value));
     }
 
     private function resolveCountry(string $countryCode): ?object
