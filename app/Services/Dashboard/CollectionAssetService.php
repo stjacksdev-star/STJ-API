@@ -13,8 +13,7 @@ class CollectionAssetService
 {
     public function __construct(
         private readonly ImageOptimizer $images,
-    ) {
-    }
+    ) {}
 
     public function index(int $collectionId): array
     {
@@ -40,7 +39,7 @@ class CollectionAssetService
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      */
     public function create(int $collectionId, array $data, ?UploadedFile $image = null, ?UploadedFile $mobileImage = null): array
     {
@@ -73,7 +72,7 @@ class CollectionAssetService
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      */
     public function update(int $assetId, array $data, ?UploadedFile $image = null, ?UploadedFile $mobileImage = null): array
     {
@@ -197,6 +196,14 @@ class CollectionAssetService
 
     private function storeImage(UploadedFile $image, string $type, string $countryCode, int $collectionId, string $variant): string
     {
+        $shouldPreserveOriginal = $type === 'BANNER'
+            && $variant === 'desktop'
+            && $this->isStandardCollectionBanner($image);
+
+        if ($shouldPreserveOriginal) {
+            return $this->storeOriginalCollectionBanner($image, $countryCode, $collectionId, $variant);
+        }
+
         $optimized = $this->images->optimize($image);
         $folder = $this->folderForType($type);
         $filename = $collectionId.'-'.$variant.'-'.now()->format('YmdHis').'-'.Str::random(6).'.'.$optimized->extension;
@@ -227,6 +234,53 @@ class CollectionAssetService
                 unlink($optimized->path);
             }
         }
+    }
+
+    private function isStandardCollectionBanner(UploadedFile $image): bool
+    {
+        $dimensions = getimagesize($image->getRealPath());
+
+        return $dimensions !== false
+            && (int) $dimensions[0] === 1466
+            && (int) $dimensions[1] === 320;
+    }
+
+    private function storeOriginalCollectionBanner(
+        UploadedFile $image,
+        string $countryCode,
+        int $collectionId,
+        string $variant,
+    ): string {
+        $mime = (string) ($image->getMimeType() ?: 'image/jpeg');
+        $extension = match ($mime) {
+            'image/png' => 'png',
+            'image/webp' => 'webp',
+            'image/gif' => 'gif',
+            default => 'jpg',
+        };
+        $folder = 'banner';
+        $filename = $collectionId.'-'.$variant.'-'.now()->format('YmdHis').'-'.Str::random(6).'.'.$extension;
+        $path = "{$folder}/{$countryCode}/{$filename}";
+
+        if ($this->shouldStoreInSpaces()) {
+            Storage::disk('spaces')->put($path, fopen($image->getRealPath(), 'rb'), [
+                'visibility' => 'public',
+                'ContentType' => $mime,
+                'CacheControl' => 'public, max-age=31536000, immutable',
+            ]);
+
+            return rtrim((string) config('filesystems.disks.spaces.url'), '/').'/'.$path;
+        }
+
+        $directory = public_path("images/{$folder}/{$countryCode}");
+
+        if (! is_dir($directory)) {
+            mkdir($directory, 0755, true);
+        }
+
+        copy($image->getRealPath(), $directory.DIRECTORY_SEPARATOR.$filename);
+
+        return "/images/{$folder}/{$countryCode}/{$filename}";
     }
 
     private function folderForType(string $type): string
