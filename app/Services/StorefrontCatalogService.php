@@ -14,6 +14,8 @@ class StorefrontCatalogService
 {
     private const PRODUCTS_PER_PAGE = 24;
 
+    private const DENIM_CATEGORY_IDS = [18, 19, 20];
+
     private const CONTAINER_PARENT_CATEGORY_IDS = [
         19 => [3, 5],
         20 => [4, 6],
@@ -371,10 +373,16 @@ class StorefrontCatalogService
         $additionalSubcategoryIds = $definition->cat_si_sub_otras
             ? $this->parseSubcategoryIds($definition->cat_sub_otras)
             : [];
-        $parentCategoryIds = self::CONTAINER_PARENT_CATEGORY_IDS[(int) $definition->cat_id] ?? [];
+        $categoryId = (int) $definition->cat_id;
+        $parentCategoryIds = self::CONTAINER_PARENT_CATEGORY_IDS[$categoryId] ?? [];
 
-        $query->where(function ($scope) use ($definition, $additionalSubcategoryIds, $parentCategoryIds) {
-            $scope->where('p.pro_categoria', (int) $definition->cat_id);
+        if (in_array($categoryId, self::DENIM_CATEGORY_IDS, true)) {
+            $query->whereNotNull('p.pro_denim_fit')
+                ->whereRaw("TRIM(p.pro_denim_fit) <> ''");
+        }
+
+        $query->where(function ($scope) use ($categoryId, $additionalSubcategoryIds, $parentCategoryIds) {
+            $scope->where('p.pro_categoria', $categoryId);
 
             if ($additionalSubcategoryIds !== []) {
                 $scope->orWhere(function ($additionalScope) use ($additionalSubcategoryIds, $parentCategoryIds) {

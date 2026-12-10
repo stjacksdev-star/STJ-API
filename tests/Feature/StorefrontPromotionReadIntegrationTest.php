@@ -262,7 +262,7 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
         );
     }
 
-    public function test_catalog_container_category_includes_configured_subcategories_and_uses_its_header(): void
+    public function test_denim_catalog_requires_a_fit_and_uses_its_header(): void
     {
         DB::table('stj_categorias')->insert([
             'cat_id' => 18,
@@ -275,7 +275,7 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
             'cat_sub_otras' => '81, 82',
         ]);
         DB::table('stj_sub_categorias')->insert(['sca_id' => 81, 'sca_nombre' => 'Wide leg']);
-        DB::table('stj_productos')->insert([
+        $product = [
             'pro_id' => 1800,
             'pro_codigo' => 'DENIM-001',
             'pro_nombre' => 'Pantalon wide leg',
@@ -283,16 +283,26 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
             'pro_oc_categoria' => 'Pantalones',
             'pro_categoria' => 1,
             'pro_sub_categoria' => 81,
+            'pro_denim_fit' => 'Wideleg',
             'pro_estatus' => 'ACTIVO',
             'pro_registro' => now(),
-        ]);
-        DB::table('stj_producto_pais')->insert([
+        ];
+        $countryProduct = [
             'ppa_id' => 1800,
             'ppa_pais' => 1,
             'ppa_producto' => 1800,
             'ppa_estado' => 'ACTIVO',
             'ppa_precio' => 29.95,
-        ]);
+        ];
+        foreach ([[1800, 1, 'Wideleg'], [1801, 1, null], [1802, 1, ''], [1803, 18, '   ']] as [$id, $categoryId, $fit]) {
+            DB::table('stj_productos')->insert(array_replace($product, [
+                'pro_id' => $id,
+                'pro_codigo' => "DENIM-{$id}",
+                'pro_categoria' => $categoryId,
+                'pro_denim_fit' => $fit,
+            ]));
+            DB::table('stj_producto_pais')->insert(array_replace($countryProduct, ['ppa_id' => $id, 'ppa_producto' => $id]));
+        }
 
         $availability = Mockery::mock(ProductListAvailabilityService::class);
         $availability->shouldReceive('summarize')->once()->andReturn([
@@ -321,7 +331,11 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
         ]);
         DB::table('stj_sub_categorias')->insert(['sca_id' => 81, 'sca_nombre' => 'Denim']);
 
-        foreach ([[1901, 3, 'Wideleg'], [1902, 5, 'Cargo'], [2001, 4, 'Cargo'], [2002, 6, 'Jogger']] as [$productId, $categoryId, $fit]) {
+        $products = [
+            [1901, 3, 'Wideleg'], [1902, 5, 'Cargo'], [2001, 4, 'Cargo'], [2002, 6, 'Jogger'],
+            [1903, 5, null], [1904, 19, ''], [2003, 6, ''], [2004, 20, '   '],
+        ];
+        foreach ($products as [$productId, $categoryId, $fit]) {
             DB::table('stj_productos')->insert([
                 'pro_id' => $productId,
                 'pro_codigo' => "DENIM-{$productId}",
