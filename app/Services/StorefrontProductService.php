@@ -244,7 +244,6 @@ class StorefrontProductService
             'cr' => 'CRC',
             'do' => 'DOP',
             'hn' => 'HNL',
-            've' => 'VES',
             default => 'USD',
         };
     }
@@ -256,7 +255,6 @@ class StorefrontProductService
             'cr' => '₡',
             'hn' => 'L',
             'do' => 'RD$',
-            've' => 'Bs.',
             default => '$',
         };
     }

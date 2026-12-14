@@ -254,7 +254,6 @@ class StorefrontCatalogService
             'cr' => 'CRC',
             'do' => 'DOP',
             'hn' => 'HNL',
-            've' => 'VES',
             default => 'USD',
         };
     }
