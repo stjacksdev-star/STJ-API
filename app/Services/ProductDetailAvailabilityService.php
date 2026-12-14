@@ -19,7 +19,7 @@ class ProductDetailAvailabilityService
         private readonly ?StorefrontPromotionResolver $promotionResolver = null,
     ) {}
 
-    public function forCountryAndSlug(string $countryCode, string $slug, ?string $storeCode = null, string $scope = 'product_detail', ?string $checkoutType = null): ?array
+    public function forCountryAndSlug(string $countryCode, string $slug, ?string $storeCode = null, string $scope = 'product_detail', ?string $checkoutType = null, bool $includeFulfillmentAlternatives = false): ?array
     {
         $country = $this->resolveCountry($countryCode);
         $productId = $this->extractProductId($slug);
@@ -100,6 +100,9 @@ class ProductDetailAvailabilityService
                 $checkoutType,
             ),
         ];
+        $sharedDeliveryStore = $includeFulfillmentAlternatives
+            ? $this->sharedDeliveryStore((int) $country->pai_id, $countryCode)
+            : null;
 
         return [
             'product' => $this->normalizeProduct($product),
@@ -120,6 +123,8 @@ class ProductDetailAvailabilityService
                 (int) $product->pro_id,
                 (string) $product->pro_codigo,
                 $checkoutType,
+                $includeFulfillmentAlternatives,
+                $sharedDeliveryStore,
             ),
             'message' => $providerResult['ok']
                 ? null
@@ -173,7 +178,7 @@ class ProductDetailAvailabilityService
         };
     }
 
-    private function buildSizes(string $declaredSizes, array $rows, string $activeStoreCode, string $countryCode, array $storeNames, int $countryId, int $productId, string $sku, ?string $checkoutType): array
+    private function buildSizes(string $declaredSizes, array $rows, string $activeStoreCode, string $countryCode, array $storeNames, int $countryId, int $productId, string $sku, ?string $checkoutType, bool $includeFulfillmentAlternatives = false, ?array $sharedDeliveryStore = null): array
     {
         $orderedSizes = collect(explode(',', $declaredSizes))
             ->map(fn ($size) => trim($size))
@@ -191,20 +196,22 @@ class ProductDetailAvailabilityService
             ->values();
 
         return $sizes
-            ->map(function (string $size) use ($rows, $activeStoreCode, $countryCode, $storeNames, $countryId, $productId, $sku, $checkoutType) {
+            ->map(function (string $size) use ($rows, $activeStoreCode, $countryCode, $storeNames, $countryId, $productId, $sku, $checkoutType, $includeFulfillmentAlternatives, $sharedDeliveryStore) {
                 $sizeRows = collect($rows)->filter(fn (array $row) => trim((string) $row['talla']) === $size);
                 $activeRow = $sizeRows->first(fn (array $row) => trim((string) $row['codTienda']) === $activeStoreCode);
                 $activeQuantity = max(0, (int) ($activeRow['existencia'] ?? 0));
 
-                $alternativeStores = $sizeRows
-                    ->filter(fn (array $row) => trim((string) $row['codTienda']) !== $activeStoreCode && (int) $row['existencia'] > 0)
-                    ->map(fn (array $row) => [
-                        'code' => trim((string) $row['codTienda']),
-                        'name' => $this->normalizeStoreName($countryCode, (string) $row['codTienda'], $storeNames[$row['codTienda']] ?? null),
-                        'quantity' => (int) $row['existencia'],
-                    ])
-                    ->values()
-                    ->all();
+                $alternativeStores = $includeFulfillmentAlternatives
+                    ? $this->fulfillmentAlternatives($sizeRows, $activeStoreCode, $countryCode, $storeNames, $checkoutType, $sharedDeliveryStore)
+                    : $sizeRows
+                        ->filter(fn (array $row) => trim((string) $row['codTienda']) !== $activeStoreCode && (int) $row['existencia'] > 0)
+                        ->map(fn (array $row) => [
+                            'code' => trim((string) $row['codTienda']),
+                            'name' => $this->normalizeStoreName($countryCode, (string) $row['codTienda'], $storeNames[$row['codTienda']] ?? null),
+                            'quantity' => (int) $row['existencia'],
+                        ])
+                        ->values()
+                        ->all();
 
                 return [
                     'size' => $size,
@@ -348,5 +355,68 @@ class ProductDetailAvailabilityService
         }
 
         return trim((string) ($storeName ?: $storeCode));
+    }
+
+    private function fulfillmentAlternatives($sizeRows, string $activeStoreCode, string $countryCode, array $storeNames, ?string $checkoutType, ?array $sharedDeliveryStore): array
+    {
+        $isStorePickup = in_array(strtoupper(trim((string) $checkoutType)), ['T', 'TIENDA'], true);
+        $domicilioCode = trim((string) config("inventory.domicilio_store_by_country.{$countryCode}", ''));
+
+        return $sizeRows
+            ->filter(fn (array $row) => (int) ($row['existencia'] ?? 0) > 0)
+            ->flatMap(function (array $row) use ($activeStoreCode, $countryCode, $storeNames, $isStorePickup, $domicilioCode, $sharedDeliveryStore): array {
+                $code = trim((string) ($row['codTienda'] ?? ''));
+                $quantity = (int) ($row['existencia'] ?? 0);
+                if ($code !== $domicilioCode) {
+                    return $code === $activeStoreCode ? [] : [[
+                        'code' => $code,
+                        'name' => $this->normalizeStoreName($countryCode, $code, $storeNames[$code] ?? null, 'TIENDA'),
+                        'quantity' => $quantity,
+                        'fulfillmentType' => 'TIENDA',
+                    ]];
+                }
+
+                $alternatives = [];
+                if (! ($activeStoreCode === $code && ! $isStorePickup)) {
+                    $alternatives[] = [
+                        'code' => $code,
+                        'name' => 'Domicilio',
+                        'quantity' => $quantity,
+                        'fulfillmentType' => 'DOMICILIO',
+                    ];
+                }
+                if ($sharedDeliveryStore !== null && ! ($activeStoreCode === $code && $isStorePickup)) {
+                    $alternatives[] = [
+                        'code' => $code,
+                        'name' => $sharedDeliveryStore['name'],
+                        'quantity' => $quantity,
+                        'fulfillmentType' => 'TIENDA',
+                    ];
+                }
+
+                return $alternatives;
+            })
+            ->values()
+            ->all();
+    }
+
+    /** @return array{code: string, name: string}|null */
+    private function sharedDeliveryStore(int $countryId, string $countryCode): ?array
+    {
+        $domicilioCode = trim((string) config("inventory.domicilio_store_by_country.{$countryCode}", ''));
+        if ($domicilioCode === '') {
+            return null;
+        }
+
+        $query = DB::table('stj_tiendas')
+            ->where('tie_pais', $countryId)
+            ->where('tie_codigo', $domicilioCode);
+        if (Schema::hasColumn('stj_tiendas', 'tie_productos')) {
+            $query->where('tie_productos', 1);
+        }
+
+        $name = trim((string) $query->value('tie_nombre'));
+
+        return $name !== '' ? ['code' => $domicilioCode, 'name' => $name] : null;
     }
 }

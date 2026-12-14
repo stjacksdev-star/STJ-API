@@ -6,6 +6,7 @@ use App\Services\Inventory\ExternalInventoryProvider;
 use App\Services\ProductDetailAvailabilityService;
 use App\Services\ProductListAvailabilityService;
 use App\Services\StorefrontProductPromotionPresenter;
+use App\Support\ProductInventoryFacets;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -715,6 +716,7 @@ class MobileProductService
         // Compatibilidad temporal: las versiones publicadas de la app no envian
         // page/perPage y esperan el listado legado, limitado y solo con existencia.
         $usesPagination = array_key_exists('page', $filters) || array_key_exists('perPage', $filters);
+        $withInventoryFacets = $usesPagination && ($filters['withInventoryFacets'] ?? false);
         $filterOptions = [];
         if ($usesPagination) {
             $filterOptions = $this->catalogFilterOptions(clone $query);
@@ -722,18 +724,50 @@ class MobileProductService
         }
         $this->applySort($query, (string) ($filters['ordenamiento'] ?? 'Más recientes'));
 
+        $availability = null;
         if ($usesPagination) {
             $page = max(1, (int) ($filters['page'] ?? 1));
             $perPage = max(1, min(100, (int) ($filters['perPage'] ?? 48)));
-            $total = (clone $query)->count('p.pro_id');
+            if ($withInventoryFacets) {
+                $query->orderBy('p.pro_id');
+                $candidates = (clone $query)->get(['p.pro_id', 'p.pro_codigo', 'p.pro_personaje']);
+                $availability = ['availabilityBySku' => [], 'availabilityRows' => []];
+                foreach ($candidates->chunk(250) as $batch) {
+                    $summary = $this->summarize($country, $batch, $storeCode);
+                    $availability['availabilityBySku'] += $summary['availabilityBySku'] ?? [];
+                    array_push($availability['availabilityRows'], ...($summary['availabilityRows'] ?? []));
+                }
+
+                [$facets, $matches] = ProductInventoryFacets::filter(
+                    $candidates,
+                    $availability['availabilityBySku'],
+                    $filters['sizes'] ?? [],
+                    $filters['characters'] ?? [],
+                );
+                $filterOptions += $facets;
+            }
+
+            $total = $withInventoryFacets ? $matches->count() : (clone $query)->count('p.pro_id');
             $lastPage = max(1, (int) ceil($total / $perPage));
             $currentPage = min($page, $lastPage);
-            $products = $this->getProducts($query->forPage($currentPage, $perPage));
+            if ($withInventoryFacets) {
+                $pageProducts = $matches->forPage($currentPage, $perPage);
+                $query->whereIn('p.pro_id', $pageProducts->pluck('pro_id'));
+                $pageSkus = $pageProducts->pluck('pro_codigo')->map(fn ($sku) => trim((string) $sku))->flip();
+                $availability['availabilityRows'] = array_values(array_filter(
+                    $availability['availabilityRows'],
+                    fn (array $row) => $pageSkus->has(trim((string) $row['estilo'])),
+                ));
+            } else {
+                $query->forPage($currentPage, $perPage);
+            }
+
+            $products = $this->getProducts($query);
         } else {
             $products = $this->getProducts($query, $countryId === 1 ? 150 : 100);
         }
 
-        $availability = $this->summarize($country, $products, $storeCode);
+        $availability ??= $this->summarize($country, $products, $storeCode);
         $bySku = $availability['availabilityBySku'] ?? [];
         $commercial = $this->commercial($products, $country, $storeCode);
 

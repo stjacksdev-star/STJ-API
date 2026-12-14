@@ -2,15 +2,19 @@
 
 namespace App\Services;
 
+use App\Support\ProductInventoryFacets;
 use App\Support\StorefrontImageUrl;
 use App\Support\StorefrontProductExclusions;
 use App\Support\StorefrontProductSearch;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class StorefrontCatalogService
 {
     private const PRODUCTS_PER_PAGE = 24;
+
+    private const DENIM_CATEGORY_IDS = [18, 19, 20];
 
     private const CONTAINER_PARENT_CATEGORY_IDS = [
         19 => [3, 5],
@@ -46,6 +50,11 @@ class StorefrontCatalogService
         $requestedPage = max(1, (int) ($filters['page'] ?? 1));
         $promoOnly = filter_var($filters['promo'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
+        $sizes = ProductInventoryFacets::selection($filters['sizes'] ?? []);
+        $characters = ProductInventoryFacets::selection($filters['characters'] ?? []);
+        $withFacets = ($filters['withFacets'] ?? false) || $sizes !== [] || $characters !== [];
+        $facets = ['sizes' => [], 'characters' => []];
+
         if (! $country) {
             return [
                 'filters' => [
@@ -54,7 +63,10 @@ class StorefrontCatalogService
                     'categories' => [],
                     'sorts' => $this->sortFilters(),
                     'promotions' => $this->promotionFilters(),
+                    'facets' => $facets,
                     'active' => [
+                        'sizes' => $sizes,
+                        'characters' => $characters,
                         'group' => $activeGroup,
                         'category' => $activeCategory,
                         'subcategory' => $activeSubcategory ?: '',
@@ -101,9 +113,37 @@ class StorefrontCatalogService
         $this->applyDenimFitFilter($productsQuery, $activeFit);
         $this->applySort($productsQuery, $activeSort);
 
-        $total = (clone $productsQuery)->count('p.pro_id');
+        $productsQuery
+            ->orderByDesc('pp.ppa_es_popular')
+            ->orderByDesc('p.pro_registro')
+            ->orderBy('p.pro_id');
+
+        $promotionContext = ['checkoutType' => $filters['checkoutType'] ?? 'DOMICILIO', 'storeCode' => $activeStore ?: null];
+        $availability = null;
+
+        if ($withFacets) {
+            $candidates = (clone $productsQuery)->get([
+                'p.pro_id', 'p.pro_codigo', 'p.pro_personaje', 'pp.ppa_precio',
+            ]);
+            if ($promoOnly) {
+                $eligiblePromotions = ($this->promotionPresenter ?? app(StorefrontProductPromotionPresenter::class))
+                    ->resolve($candidates, (int) $country->pai_id, (string) $country->pai_codigo, $promotionContext);
+                $candidates = $candidates->filter(fn ($product) => ($eligiblePromotions->get((int) $product->pro_id)['promotion'] ?? null) !== null);
+            }
+
+            $availability = $this->facetAvailability($country, $activeStore, $candidates);
+            [$facets, $matches] = ProductInventoryFacets::filter($candidates, $availability['availabilityBySku'], $sizes, $characters);
+        }
+
+        $total = $withFacets ? $matches->count() : (clone $productsQuery)->count('p.pro_id');
         $lastPage = max(1, (int) ceil($total / self::PRODUCTS_PER_PAGE));
         $currentPage = min($requestedPage, $lastPage);
+
+        if ($withFacets) {
+            $productsQuery->whereIn('p.pro_id', $matches->forPage($currentPage, self::PRODUCTS_PER_PAGE)->pluck('pro_id'));
+        } else {
+            $productsQuery->forPage($currentPage, self::PRODUCTS_PER_PAGE);
+        }
 
         $rawProducts = $productsQuery
             ->select([
@@ -120,12 +160,9 @@ class StorefrontCatalogService
                 'sc.sca_nombre as subcategoria_nombre',
                 'c.cat_nombre as categoria_nombre',
             ])
-            ->orderByDesc('pp.ppa_es_popular')
-            ->orderByDesc('p.pro_registro')
-            ->forPage($currentPage, self::PRODUCTS_PER_PAGE)
             ->get();
 
-        $availability = $this->productListAvailabilityService->summarize(
+        $availability ??= $this->productListAvailabilityService->summarize(
             strtolower((string) $country->pai_codigo),
             $rawProducts->map(fn ($product) => ['pro_codigo' => $product->pro_codigo])->all(),
             $activeStore !== '' ? $activeStore : null,
@@ -135,7 +172,7 @@ class StorefrontCatalogService
             $rawProducts,
             (int) $country->pai_id,
             (string) $country->pai_codigo,
-            ['checkoutType' => $filters['checkoutType'] ?? 'DOMICILIO', 'storeCode' => $activeStore ?: null],
+            $promotionContext,
         );
         $products = $rawProducts
             ->map(function ($product) use ($country, $availability, $commercial) {
@@ -180,7 +217,7 @@ class StorefrontCatalogService
                     'imageUrl' => StorefrontImageUrl::image((string) $product->pro_thumbs, 'p400'),
                 ];
             })
-            ->when($promoOnly, fn ($items) => $items->filter(fn (array $item) => $item['promotion'] !== null))
+            ->when($promoOnly && ! $withFacets, fn ($items) => $items->filter(fn (array $item) => $item['promotion'] !== null))
             ->values()
             ->all();
 
@@ -210,7 +247,10 @@ class StorefrontCatalogService
                 'categories' => $categories,
                 'sorts' => $this->sortFilters(),
                 'promotions' => $this->promotionFilters(),
+                'facets' => $facets,
                 'active' => [
+                    'sizes' => $sizes,
+                    'characters' => $characters,
                     'group' => $activeGroup,
                     'category' => $activeCategory,
                     'subcategory' => $activeSubcategory ?: '',
@@ -237,6 +277,24 @@ class StorefrontCatalogService
                 'usedSource' => $availability['usedSource'] ?? null,
             ],
         ];
+    }
+
+    private function facetAvailability(object $country, string $store, Collection $products): array
+    {
+        $availability = ['availabilityBySku' => [], 'activeStoreCode' => null, 'usedSource' => null];
+        foreach ($products->pluck('pro_codigo')->unique()->values()->chunk(250) as $codes) {
+            $batch = $this->productListAvailabilityService->summarize(
+                strtolower((string) $country->pai_codigo),
+                $codes->map(fn ($code) => ['pro_codigo' => $code])->all(),
+                $store ?: null,
+            );
+
+            $availability['availabilityBySku'] += $batch['availabilityBySku'];
+            $availability['activeStoreCode'] = $batch['activeStoreCode'];
+            $availability['usedSource'] = $batch['usedSource'];
+        }
+
+        return $availability;
     }
 
     private function resolveCountry(string $countryCode): ?object
@@ -314,10 +372,16 @@ class StorefrontCatalogService
         $additionalSubcategoryIds = $definition->cat_si_sub_otras
             ? $this->parseSubcategoryIds($definition->cat_sub_otras)
             : [];
-        $parentCategoryIds = self::CONTAINER_PARENT_CATEGORY_IDS[(int) $definition->cat_id] ?? [];
+        $categoryId = (int) $definition->cat_id;
+        $parentCategoryIds = self::CONTAINER_PARENT_CATEGORY_IDS[$categoryId] ?? [];
 
-        $query->where(function ($scope) use ($definition, $additionalSubcategoryIds, $parentCategoryIds) {
-            $scope->where('p.pro_categoria', (int) $definition->cat_id);
+        if (in_array($categoryId, self::DENIM_CATEGORY_IDS, true)) {
+            $query->whereNotNull('p.pro_denim_fit')
+                ->whereRaw("TRIM(p.pro_denim_fit) <> ''");
+        }
+
+        $query->where(function ($scope) use ($categoryId, $additionalSubcategoryIds, $parentCategoryIds) {
+            $scope->where('p.pro_categoria', $categoryId);
 
             if ($additionalSubcategoryIds !== []) {
                 $scope->orWhere(function ($additionalScope) use ($additionalSubcategoryIds, $parentCategoryIds) {

@@ -104,6 +104,8 @@ class CouponAudienceEmailService
         $discount = $this->number($coupon->cup_descuento ?? $coupon->che_descuento);
         $countryCode = strtolower((string) $coupon->pai_codigo);
         $shopUrl = htmlspecialchars($this->localizedStorefrontUrl($countryCode), ENT_QUOTES, 'UTF-8');
+        $scope = CouponProductScope::details($coupon, $countryCode, (string) config('services.fcm.web_home_url', 'https://stjacks.com'));
+        $coupon->productScopeLabel = $scope['label'];
         $content = '<h2 style="margin:0 0 18px;text-align:center;color:#0070c9">🎉 ¡Feliz cumpleaños, '.$name.'!</h2>'
             .'<p style="font-size:16px;line-height:1.6">Hoy es un día especial y queremos celebrarlo contigo 🎂</p>'
             .'<p style="font-size:16px;line-height:1.6">Te regalamos un cupón de <strong>'.$discount.' % de descuento</strong> para tu próxima compra.</p>'

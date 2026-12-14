@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\StorefrontProductExclusions;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -185,6 +186,15 @@ class StorefrontCouponResolver
             throw ValidationException::withMessages(['lines' => 'Debe proporcionar al menos una línea.']);
         }
 
+        $excludedProductIds = StorefrontProductExclusions::excludedProductIds(
+            collect($lines)->pluck('productId')
+        );
+        $lines = collect($lines)->map(function (array $line) use ($excludedProductIds) {
+            $line['excludedFromDiscounts'] = $excludedProductIds->contains($line['productId']);
+
+            return $line;
+        })->all();
+
         $shipping = $this->cents($context['shipping'] ?? 0);
 
         return [
@@ -312,6 +322,9 @@ class StorefrontCouponResolver
 
     private function lineIsEligible(array $coupon, array $line, Collection $productRules): bool
     {
+        if ((bool) ($line['excludedFromDiscounts'] ?? false)) {
+            return false;
+        }
         if (in_array($coupon['productType'], ['PLA', 'GEN', 'COL'], true) && ! $productRules->has($line['productId'])) {
             return false;
         }

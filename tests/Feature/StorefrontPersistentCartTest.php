@@ -175,6 +175,7 @@ class StorefrontPersistentCartTest extends TestCase
         $this->assertSame(3, $result['giftBoxes'][0]['availableQuantity']);
         $this->assertSame(0.25, $result['giftBoxes'][0]['price']);
 
+        $this->service->add('sv', $this->visitor, null, $this->item('S', 1));
         $cart = $this->service->add('sv', $this->visitor, null, [
             'operation_uuid' => (string) Str::uuid(),
             'product_id' => 17,
@@ -183,9 +184,64 @@ class StorefrontPersistentCartTest extends TestCase
             'quantity' => 2,
         ]);
 
-        $this->assertSame(0.50, $cart['cart']['totals']['baseSubtotal']);
-        $this->assertSame(0.50, $cart['cart']['totals']['total']);
+        $this->assertSame(100.50, $cart['cart']['totals']['baseSubtotal']);
+        $this->assertSame(100.50, $cart['cart']['totals']['total']);
         $this->assertEquals(0.0, $cart['cart']['totals']['discount']);
+        $this->assertTrue(collect($cart['cart']['items'])->firstWhere('productId', 17)['isGiftBox']);
+    }
+
+    public function test_gift_box_cannot_be_added_without_another_product(): void
+    {
+        $this->giftBoxProduct();
+
+        $this->expectException(ValidationException::class);
+        $this->expectExceptionMessage('No está permitido comprar cajas de regalo sin agregar otros productos.');
+
+        $this->service->add('sv', $this->visitor, null, $this->giftBoxItem());
+    }
+
+    public function test_checkout_rejects_a_gift_box_left_without_another_product(): void
+    {
+        $this->giftBoxProduct();
+        $this->service->add('sv', $this->visitor, null, $this->item('S', 1));
+        $withBox = $this->service->add('sv', $this->visitor, null, $this->giftBoxItem());
+        $regularItem = collect($withBox['cart']['items'])->firstWhere('productId', 10);
+        $this->service->remove('sv', $regularItem['id'], $this->visitor, null, [
+            'operation_uuid' => (string) Str::uuid(),
+        ]);
+
+        try {
+            $this->service->validateForCheckout('sv', $this->visitor, null);
+            $this->fail('La validación debía rechazar un carrito compuesto solo por cajas de regalo.');
+        } catch (ValidationException $exception) {
+            $this->assertSame(
+                'No está permitido comprar cajas de regalo sin agregar otros productos.',
+                $exception->errors()['gift_box'][0],
+            );
+        }
+
+        $this->expectException(ValidationException::class);
+        $this->expectExceptionMessage('No está permitido comprar cajas de regalo sin agregar otros productos.');
+        $this->service->startCheckout('sv', $this->visitor, null, [
+            'operation_uuid' => (string) Str::uuid(),
+        ]);
+    }
+
+    public function test_sync_rejects_a_gift_box_without_a_valid_companion_product(): void
+    {
+        $this->giftBoxProduct();
+
+        $result = $this->service->sync('sv', $this->visitor, null, [
+            'operation_uuid' => (string) Str::uuid(),
+            'items' => [$this->giftBoxItem()],
+        ]);
+
+        $this->assertSame([], $result['cart']['items']);
+        $this->assertSame('ITEM_REJECTED', $result['cart']['alerts'][0]['type']);
+        $this->assertSame(
+            'No está permitido comprar cajas de regalo sin agregar otros productos.',
+            $result['cart']['alerts'][0]['message'],
+        );
     }
 
     public function test_cart_ignores_global_product_country_discount_without_an_eligible_promotion(): void
@@ -587,6 +643,36 @@ class StorefrontPersistentCartTest extends TestCase
     private function item(string $size, int $quantity): array
     {
         return ['operation_uuid' => (string) Str::uuid(), 'product_id' => 10, 'sku' => 'SKU10', 'size' => $size, 'quantity' => $quantity];
+    }
+
+    private function giftBoxProduct(): void
+    {
+        DB::table('stj_productos')->insert([
+            'pro_id' => 17,
+            'pro_codigo' => 'BOX-S',
+            'pro_nombre' => 'Caja pequeña',
+            'pro_tallas' => 'TU',
+            'pro_estatus' => 'ACTIVO',
+            'pro_categoria' => 17,
+        ]);
+        DB::table('stj_producto_pais')->insert([
+            'ppa_pais' => 1,
+            'ppa_producto' => 17,
+            'ppa_estado' => 'ACTIVO',
+            'ppa_precio' => .25,
+            'ppa_precio_talla' => 'NO',
+        ]);
+    }
+
+    private function giftBoxItem(): array
+    {
+        return [
+            'operation_uuid' => (string) Str::uuid(),
+            'product_id' => 17,
+            'sku' => 'BOX-S',
+            'size' => 'TU',
+            'quantity' => 1,
+        ];
     }
 
     public function test_cart_and_checkout_preserve_fixed_percentages_and_coupon_replacement_totals(): void

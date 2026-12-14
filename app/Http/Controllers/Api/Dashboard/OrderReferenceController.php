@@ -248,6 +248,31 @@ class OrderReferenceController extends BaseController
         return $this->success($this->orders->updateStatusManagement($validated['search'], $validated['status'], $validated['reason'], $validated['actor']), 'Estado actualizado');
     }
 
+    public function addProductManagement(Request $request)
+    {
+        if (! $request->user()?->tokenCan('dashboard')) return $this->error('Token sin permiso dashboard', 403);
+        $validated = $request->validate([
+            'reference' => ['required', 'string', 'max:60'],
+            'sku' => ['required', 'string', 'max:60'],
+            'size' => ['required', 'string', 'max:20'],
+            'quantity' => ['required', 'integer', 'min:1', 'max:999'],
+            'discount' => ['required', 'numeric', 'min:0', 'max:100'],
+            'actor' => ['required', 'array'],
+            'actor.permissions' => ['required', 'array'],
+            'actor.id' => ['nullable'],
+            'actor.name' => ['nullable', 'string', 'max:150'],
+            'actor.email' => ['nullable', 'string', 'max:180'],
+            'actor.username' => ['nullable', 'string', 'max:100'],
+            'actor.ip' => ['nullable', 'string', 'max:45'],
+            'actor.userAgent' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        return $this->success(
+            $this->orders->addProductManagement($validated['reference'], $validated, $validated['actor']),
+            'Producto agregado al pedido'
+        );
+    }
+
     public function process(Request $request)
     {
         if (! $request->user()?->tokenCan('dashboard')) {

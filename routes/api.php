@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CheckoutEventController;
+use App\Http\Controllers\Api\CitasStoreController;
 use App\Http\Controllers\Api\CorePosOrderController;
 use App\Http\Controllers\Api\Dashboard\AbandonedOrderReportController as DashboardAbandonedOrderReportController;
 use App\Http\Controllers\Api\Dashboard\AccountingReportController as DashboardAccountingReportController;
@@ -77,10 +78,12 @@ use App\Http\Middleware\EnsureStorefrontCommerceEnabled;
 Route::get('/v1/sv/billing/orders/{stj}', CorePosOrderController::class)
     ->where('stj', '[A-Za-z0-9_-]+')
     ->middleware('throttle:120,1');
+Route::get('/integraciones/citas/tiendas', CitasStoreController::class)
+    ->middleware('throttle:120,1');
 
 Route::post('/login', [AuthController::class, 'login']);
 Route::post('/mobile/v1/auth/login', [MobileAuthController::class, 'login'])
-    ->middleware('throttle:10,1');
+    ->middleware('throttle:10,1,mobile-login:');
 Route::post('/mobile/v1/auth/register', [MobileAuthController::class, 'register'])
     ->middleware('throttle:10,1');
 Route::post('/mobile/v1/auth/recovery', [MobileAuthController::class, 'recoverPassword'])
@@ -94,6 +97,8 @@ Route::get('/mobile/v1/assets/lifestyle', [MobileAssetController::class, 'lifest
 Route::get('/mobile/v1/assets/banners', [MobileAssetController::class, 'banners'])
     ->middleware('throttle:120,1');
 Route::get('/mobile/v1/assets/new-arrivals', [MobileAssetController::class, 'newArrivals'])
+    ->middleware('throttle:120,1');
+Route::get('/mobile/v1/assets/modals', [MobileAssetController::class, 'modals'])
     ->middleware('throttle:120,1');
 Route::middleware('auth:sanctum')->prefix('mobile/v1/auth')->group(function () {
     Route::get('/session', [MobileAuthController::class, 'session']);
@@ -375,6 +380,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/sales/orders', [DashboardSalesKpiController::class, 'orders']);
         Route::get('/appointments/catalog', [DashboardAppointmentController::class, 'catalog']);
         Route::get('/appointments', [DashboardAppointmentController::class, 'index']);
+        Route::get('/appointments/export', [DashboardAppointmentController::class, 'export']);
         Route::get('/claims', [DashboardClaimController::class, 'index']);
         Route::get('/claims/export', [DashboardClaimController::class, 'export']);
         Route::post('/claims', [DashboardClaimController::class, 'store']);
@@ -422,6 +428,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/orders/shipping-management', [DashboardOrderReferenceController::class, 'updateShippingManagement']);
         Route::post('/orders/status-management/lookup', [DashboardOrderReferenceController::class, 'statusManagement']);
         Route::post('/orders/status-management', [DashboardOrderReferenceController::class, 'updateStatusManagement']);
+        Route::post('/orders/product-management', [DashboardOrderReferenceController::class, 'addProductManagement']);
         Route::post('/orders/lines/{line}', [DashboardOrderReferenceController::class, 'updateLine']);
         Route::post('/orders/process', [DashboardOrderReferenceController::class, 'process']);
         Route::post('/orders/packed-pickup', [DashboardOrderReferenceController::class, 'markPackedForPickup']);

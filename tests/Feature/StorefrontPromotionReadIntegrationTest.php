@@ -103,6 +103,8 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
             ->assertJsonPath('products.0.promotion.origin', 'APP')
             ->assertJsonPath('products.0.availableSizes', ['4', '6'])
             ->assertJsonPath('filters.active.sort', 'featured')
+            ->assertJsonMissingPath('filters.sizes')
+            ->assertJsonMissingPath('filters.characters')
             ->assertJsonPath('pagination.perPage', 12)
             ->assertJsonPath('availability.activeStoreCode', '57')
             ->assertJsonPath('records.0.pro_id', 100)
@@ -110,6 +112,62 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
             ->assertJsonPath('records.0.precioCD', '75.00')
             ->assertJsonPath('records.0.descuento', 25)
             ->assertJsonPath('records.0.availableSizes', ['4', '6']);
+    }
+
+    public function test_mobile_promotion_facets_filter_participants_before_pagination(): void
+    {
+        DB::table('stj_promociones')->where('prm_id', 10)->update(['prm_origen' => 'APP']);
+        DB::table('stj_tiendas')->insert([
+            'tie_id' => 57, 'tie_pais' => 1, 'tie_codigo' => '57', 'tie_nombre' => 'Domicilio',
+        ]);
+        DB::table('stj_productos')->where('pro_id', 100)->update(['pro_personaje' => 'Bluey']);
+        DB::table('stj_productos')->insert([
+            ['pro_id' => 101, 'pro_codigo' => 'SKU101', 'pro_nombre' => 'Participante',
+                'pro_categoria' => 1, 'pro_estatus' => 'ACTIVO', 'pro_personaje' => 'Lilo&Stitch', 'pro_registro' => '2026-01-01 10:00:00'],
+            ['pro_id' => 102, 'pro_codigo' => 'SKU102', 'pro_nombre' => 'Fuera de la promocion',
+                'pro_categoria' => 1, 'pro_estatus' => 'ACTIVO', 'pro_personaje' => 'Spidey', 'pro_registro' => '2026-01-01 10:00:00'],
+        ]);
+        DB::table('stj_producto_pais')->insert([
+            ['ppa_pais' => 1, 'ppa_producto' => 101, 'ppa_estado' => 'ACTIVO', 'ppa_precio' => 100],
+            ['ppa_pais' => 1, 'ppa_producto' => 102, 'ppa_estado' => 'ACTIVO', 'ppa_precio' => 100],
+        ]);
+        DB::table('stj_promociones_producto')->insert([
+            'ppr_promocion' => 10, 'ppr_producto' => 101, 'ppr_descuento' => 25,
+        ]);
+
+        $availability = Mockery::mock(ProductListAvailabilityService::class);
+        $availability->shouldReceive('summarize')->times(3)
+            ->with('sv', Mockery::on(fn ($products) => collect($products)->pluck('pro_codigo')->sort()->values()->all() === ['SKU100', 'SKU101']), '57')
+            ->andReturn([
+                'availabilityBySku' => [
+                    'SKU100' => ['availableSizes' => ['4'], 'hasStock' => true, 'totalQuantity' => 1],
+                    'SKU101' => ['availableSizes' => ['08'], 'hasStock' => true, 'totalQuantity' => 2],
+                ],
+                'activeStoreCode' => '57',
+                'usedSource' => 'local_inventory',
+            ]);
+        $this->app->instance(ProductListAvailabilityService::class, $availability);
+
+        $url = '/api/mobile/v1/catalog/promotions/10?countryId=1&codigoTienda=57&tipoServicio=Domicilio&plataforma=ANDROID'
+            .'&perPage=1&sort=newest&withInventoryFacets=1';
+
+        $this->getJson($url.'&sizes%5B%5D=4&sizes%5B%5D=08')
+            ->assertOk()
+            ->assertJsonPath('pagination.total', 2)
+            ->assertJsonPath('records.0.pro_id', 100)
+            ->assertJsonFragment(['value' => '08', 'label' => '08'])
+            ->assertJsonMissing(['value' => 'spidey']);
+
+        $this->getJson($url.'&sizes%5B%5D=4&sizes%5B%5D=08&characters%5B%5D=lilo%26stitch')
+            ->assertOk()
+            ->assertJsonPath('pagination.total', 1)
+            ->assertJsonPath('records.0.pro_id', 101)
+            ->assertJsonPath('records.0.precioCD', '75.00');
+
+        $this->getJson($url.'&sizes%5B%5D=6')
+            ->assertOk()
+            ->assertJsonPath('pagination.total', 0)
+            ->assertJsonCount(0, 'records');
     }
 
     public function test_catalog_ignores_stale_product_country_promotion_labels(): void
@@ -204,7 +262,7 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
         );
     }
 
-    public function test_catalog_container_category_includes_configured_subcategories_and_uses_its_header(): void
+    public function test_denim_catalog_requires_a_fit_and_uses_its_header(): void
     {
         DB::table('stj_categorias')->insert([
             'cat_id' => 18,
@@ -217,7 +275,7 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
             'cat_sub_otras' => '81, 82',
         ]);
         DB::table('stj_sub_categorias')->insert(['sca_id' => 81, 'sca_nombre' => 'Wide leg']);
-        DB::table('stj_productos')->insert([
+        $product = [
             'pro_id' => 1800,
             'pro_codigo' => 'DENIM-001',
             'pro_nombre' => 'Pantalon wide leg',
@@ -225,16 +283,26 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
             'pro_oc_categoria' => 'Pantalones',
             'pro_categoria' => 1,
             'pro_sub_categoria' => 81,
+            'pro_denim_fit' => 'Wideleg',
             'pro_estatus' => 'ACTIVO',
             'pro_registro' => now(),
-        ]);
-        DB::table('stj_producto_pais')->insert([
+        ];
+        $countryProduct = [
             'ppa_id' => 1800,
             'ppa_pais' => 1,
             'ppa_producto' => 1800,
             'ppa_estado' => 'ACTIVO',
             'ppa_precio' => 29.95,
-        ]);
+        ];
+        foreach ([[1800, 1, 'Wideleg'], [1801, 1, null], [1802, 1, ''], [1803, 18, '   ']] as [$id, $categoryId, $fit]) {
+            DB::table('stj_productos')->insert(array_replace($product, [
+                'pro_id' => $id,
+                'pro_codigo' => "DENIM-{$id}",
+                'pro_categoria' => $categoryId,
+                'pro_denim_fit' => $fit,
+            ]));
+            DB::table('stj_producto_pais')->insert(array_replace($countryProduct, ['ppa_id' => $id, 'ppa_producto' => $id]));
+        }
 
         $availability = Mockery::mock(ProductListAvailabilityService::class);
         $availability->shouldReceive('summarize')->once()->andReturn([
@@ -263,7 +331,11 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
         ]);
         DB::table('stj_sub_categorias')->insert(['sca_id' => 81, 'sca_nombre' => 'Denim']);
 
-        foreach ([[1901, 3, 'Wideleg'], [1902, 5, 'Cargo'], [2001, 4, 'Cargo'], [2002, 6, 'Jogger']] as [$productId, $categoryId, $fit]) {
+        $products = [
+            [1901, 3, 'Wideleg'], [1902, 5, 'Cargo'], [2001, 4, 'Cargo'], [2002, 6, 'Jogger'],
+            [1903, 5, null], [1904, 19, ''], [2003, 6, ''], [2004, 20, '   '],
+        ];
+        foreach ($products as [$productId, $categoryId, $fit]) {
             DB::table('stj_productos')->insert([
                 'pro_id' => $productId,
                 'pro_codigo' => "DENIM-{$productId}",
@@ -363,6 +435,7 @@ class StorefrontPromotionReadIntegrationTest extends TestCase
             'pro_id' => 101,
             'pro_codigo' => 'SKU101',
             'pro_nombre' => 'Producto disponible',
+            'pro_categoria' => 1,
             'pro_marca' => 'ST JACKS',
             'pro_oc_genero' => 'NIÑA',
             'pro_estatus' => 'ACTIVO',

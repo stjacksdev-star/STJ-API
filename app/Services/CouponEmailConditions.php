@@ -24,7 +24,9 @@ class CouponEmailConditions
             'PROMO' => 'Aplica únicamente a productos que tengan promoción.',
             default => 'Puede aplicar a productos a precio regular o con promoción.',
         };
-        if ((string) $value('minimumEnabled', 'NO') === 'SI') $conditions[] = 'Compra mínima requerida: USD '.$this->number($value('minimumAmount', 0)).'.';
+        if ((string) $value('minimumEnabled', 'NO') === 'SI') {
+            $conditions[] = 'Compra mínima requerida: '.$this->currency($value('pai_codigo', $value('countryCode'))).' '.$this->number($value('minimumAmount', 0)).'.';
+        }
         if ((string) $value('firstPurchaseOnly', 'NO') === 'SI') $conditions[] = 'Válido únicamente para la primera compra del cliente.';
         if ($value('productScopeLabel')) $conditions[] = rtrim((string) $value('productScopeLabel'), '.').'.';
         if ((string) $value('multiple', 'NO') !== 'SI') $conditions[] = 'Cupón de un solo uso.';
@@ -36,4 +38,15 @@ class CouponEmailConditions
     }
 
     private function number(mixed $value): string { return rtrim(rtrim(number_format((float) $value, 2, '.', ''), '0'), '.'); }
+
+    private function currency(mixed $countryCode): string
+    {
+        return match (strtoupper(trim((string) $countryCode))) {
+            'GT' => 'GTQ',
+            'CR' => 'CRC',
+            'HN' => 'HNL',
+            'DO' => 'DOP',
+            default => 'USD',
+        };
+    }
 }

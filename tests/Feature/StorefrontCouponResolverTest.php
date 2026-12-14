@@ -248,6 +248,58 @@ class StorefrontCouponResolverTest extends TestCase
         $this->assertSame('NO_APLICABLE', $result['coupons'][1]['status']);
     }
 
+    public function test_percentage_coupon_excludes_gift_box_category(): void
+    {
+        $this->coupon(1, [], ['cup_descuento' => 20]);
+        DB::table('stj_productos')->insert([
+            ['pro_id' => 100, 'pro_categoria' => 5],
+            ['pro_id' => 200, 'pro_categoria' => 17],
+        ]);
+
+        $result = $this->resolve([1], [
+            ['productId' => 100, 'quantity' => 1, 'unitPrice' => 10],
+            ['productId' => 200, 'quantity' => 1, 'unitPrice' => 0.25],
+        ]);
+
+        $this->assertSame('2.00', $result['lines'][0]['couponDiscount']);
+        $this->assertSame('8.00', $result['lines'][0]['finalTotal']);
+        $this->assertSame('0.00', $result['lines'][1]['couponDiscount']);
+        $this->assertSame('0.25', $result['lines'][1]['finalTotal']);
+        $this->assertSame([], $result['lines'][1]['coupons']);
+        $this->assertSame('2.00', $result['totals']['couponDiscount']);
+        $this->assertSame('8.25', $result['totals']['final']);
+    }
+
+    public function test_product_coupon_is_not_applicable_to_a_gift_box_only_cart(): void
+    {
+        $this->coupon(1, [], ['cup_descuento' => 20]);
+        DB::table('stj_productos')->insert(['pro_id' => 200, 'pro_categoria' => 17]);
+
+        $result = $this->resolve([1], [
+            ['productId' => 200, 'quantity' => 1, 'unitPrice' => 0.25],
+        ]);
+
+        $this->assertSame('NO_APLICABLE', $result['coupons'][0]['status']);
+        $this->assertSame('SIN_PRODUCTOS_ELEGIBLES', $result['coupons'][0]['reasonCode']);
+        $this->assertSame('0.00', $result['lines'][0]['couponDiscount']);
+        $this->assertSame('0.25', $result['totals']['final']);
+    }
+
+    public function test_free_shipping_coupon_still_applies_with_a_gift_box(): void
+    {
+        $this->coupon(1, ['che_tipo' => 'ENVIO_GRATIS']);
+        DB::table('stj_productos')->insert(['pro_id' => 200, 'pro_categoria' => 17]);
+
+        $result = $this->resolve([1], [
+            ['productId' => 200, 'quantity' => 1, 'unitPrice' => 0.25],
+        ], ['shipping' => 4]);
+
+        $this->assertSame('APLICADO', $result['coupons'][0]['status']);
+        $this->assertSame('0.00', $result['lines'][0]['couponDiscount']);
+        $this->assertSame('4.00', $result['totals']['shippingDiscount']);
+        $this->assertSame('0.25', $result['totals']['final']);
+    }
+
     private function resolve(array $ids, array $lines, array $overrides = []): array
     {
         return $this->resolver->resolve([
@@ -287,6 +339,10 @@ class StorefrontCouponResolverTest extends TestCase
 
     private function schema(): void
     {
+        Schema::create('stj_productos', function (Blueprint $table) {
+            $table->unsignedBigInteger('pro_id')->primary();
+            $table->unsignedBigInteger('pro_categoria')->nullable();
+        });
         Schema::create('stj_cupones_header', function (Blueprint $table) {
             $table->id('che_id');
             $table->string('che_nombre');

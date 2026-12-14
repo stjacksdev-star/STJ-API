@@ -2,12 +2,21 @@
 
 namespace App\Services\Dashboard;
 
-use Carbon\Carbon;
+use App\Services\Dashboard\Exceptions\StjCitasIntegrationException;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 class AppointmentService
 {
+    public function __construct(
+        private readonly StjCitasClient $stjCitas,
+    ) {}
+
     /**
      * @return array<string, mixed>
      */
@@ -22,49 +31,38 @@ class AppointmentService
     }
 
     /**
-     * @param array<string, mixed> $filters
+     * @param  array<string, mixed>  $filters
      * @return array<string, mixed>
      */
     public function appointments(array $filters): array
     {
         $countryId = $this->resolveCountryId((string) ($filters['country'] ?? ''));
-        $store = $this->resolveStore($countryId, $filters['store'] ?? null);
+        $allStores = strtoupper(trim((string) ($filters['store'] ?? ''))) === 'ALL';
+        $store = $allStores ? null : $this->resolveStore($countryId, $filters['store'] ?? null);
 
-        if (! $store) {
+        if (! $allStores && ! $store) {
             throw ValidationException::withMessages([
                 'store' => 'Debe seleccionar una tienda.',
             ]);
         }
 
-        $rows = DB::table('citas as cit')
-            ->leftJoin('horarios as h', 'h.hor_id', '=', 'cit.horario_id')
-            ->join('stj_tiendas as store', function ($join) use ($countryId) {
-                $join->on('store.tie_id', '=', 'cit.tie_id')
-                    ->where('store.tie_pais', '=', $countryId);
+        $year = CarbonImmutable::now('America/El_Salvador')->year;
+        $external = $this->stjCitas->appointments($countryId, $store['id'] ?? null, $year);
+        $stores = collect($this->storeRecords($countryId))->keyBy('id');
+        $rows = collect($external['rows'])
+            ->map(function (array $row) use ($store, $stores, $countryId): array {
+                $rowStore = $store ?? $stores->get((int) $row['storeId']);
+
+                if (! $rowStore) {
+                    throw new StjCitasIntegrationException(
+                        'El servicio de citas devolvio una tienda no valida para el pais seleccionado.',
+                        502,
+                        'INTEGRATION_INVALID_RESPONSE',
+                    );
+                }
+
+                return $this->normalizeAppointment($row, $rowStore, $countryId);
             })
-            ->where('cit.tie_id', $store['id'])
-            ->orderBy('h.dia')
-            ->orderBy('h.horario')
-            ->orderBy('cit.fecha_cita')
-            ->selectRaw('
-                cit.cita_id,
-                cit.cliente_codigo,
-                cit.cliente_nombre,
-                cit.cliente_apellido,
-                cit.cliente_correo,
-                cit.cliente_dui,
-                cit.cliente_telefono,
-                cit.fecha_cita,
-                cit.envio_correo,
-                h.horario,
-                h.dia,
-                store.tie_id,
-                store.tie_codigo,
-                store.tie_nombre,
-                store.tie_pais
-            ')
-            ->get()
-            ->map(fn (object $row) => $this->normalizeAppointment($row))
             ->values()
             ->all();
 
@@ -73,9 +71,9 @@ class AppointmentService
             'stores' => $this->stores($countryId),
             'filters' => [
                 'country' => $countryId,
-                'store' => $store['code'],
-                'storeId' => $store['id'],
-                'storeName' => $store['name'],
+                'store' => $store['code'] ?? null,
+                'storeId' => $store['id'] ?? null,
+                'storeName' => $store['name'] ?? 'Todas las tiendas',
             ],
             'summary' => [
                 'appointments' => count($rows),
@@ -83,6 +81,74 @@ class AppointmentService
             ],
             'rows' => $rows,
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     * @return array{filename: string, contents: string}
+     */
+    public function export(array $filters): array
+    {
+        $report = $this->appointments($filters);
+        $headers = [
+            'Fecha registro', 'ID cita', 'Documento', 'Nombre', 'Telefono', 'Correo',
+            'Tienda', 'Codigo tienda', 'Fecha cita', 'Horario', 'Correo enviado',
+        ];
+
+        $spreadsheet = new Spreadsheet;
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('Citas');
+
+        foreach ($headers as $index => $header) {
+            $sheet->setCellValueExplicit(
+                Coordinate::stringFromColumnIndex($index + 1).'1',
+                $header,
+                DataType::TYPE_STRING,
+            );
+        }
+
+        foreach ($report['rows'] as $rowIndex => $row) {
+            $values = [
+                $row['registeredAt'], $row['code'], $row['dui'], $row['name'], $row['phone'], $row['email'],
+                $row['store']['name'], $row['store']['code'], $row['day'], $row['schedule'],
+                $row['emailSent'] ? 'SI' : 'NO',
+            ];
+
+            foreach ($values as $columnIndex => $value) {
+                $sheet->setCellValueExplicit(
+                    Coordinate::stringFromColumnIndex($columnIndex + 1).($rowIndex + 2),
+                    (string) ($value ?? ''),
+                    DataType::TYPE_STRING,
+                );
+            }
+        }
+
+        $lastColumn = Coordinate::stringFromColumnIndex(count($headers));
+        $lastRow = max(1, count($report['rows']) + 1);
+        $sheet->getStyle("A1:{$lastColumn}1")->getFont()->setBold(true);
+        $sheet->setAutoFilter("A1:{$lastColumn}{$lastRow}");
+        $sheet->freezePane('A2');
+
+        for ($column = 1; $column <= count($headers); $column++) {
+            $sheet->getColumnDimension(Coordinate::stringFromColumnIndex($column))->setAutoSize(true);
+        }
+
+        $country = (string) $report['filters']['country'];
+        $store = $report['filters']['store'] ?: 'todas';
+        $filename = "citas-{$country}-{$store}-".now('America/El_Salvador')->format('Ymd-His').'.xlsx';
+        $path = tempnam(sys_get_temp_dir(), 'stj-citas-dashboard-');
+
+        try {
+            (new Xlsx($spreadsheet))->save($path);
+
+            return ['filename' => $filename, 'contents' => (string) file_get_contents($path)];
+        } finally {
+            $spreadsheet->disconnectWorksheets();
+
+            if (is_file($path)) {
+                unlink($path);
+            }
+        }
     }
 
     /**
@@ -160,15 +226,28 @@ class AppointmentService
      */
     private function stores(int $countryId): array
     {
+        return collect($this->storeRecords($countryId))
+            ->map(fn (array $store) => [
+                'storeId' => $store['id'],
+                'storeCode' => $store['code'],
+                'store' => $store['name'].' ('.$store['code'].')',
+            ])
+            ->values()
+            ->all();
+    }
+
+    /** @return array<int, array{id: int, code: string, name: string}> */
+    private function storeRecords(int $countryId): array
+    {
         return DB::table('stj_tiendas')
             ->select(['tie_id', 'tie_codigo', 'tie_nombre'])
             ->where('tie_pais', $countryId)
             ->orderBy('tie_nombre')
             ->get()
             ->map(fn (object $store) => [
-                'storeId' => (int) $store->tie_id,
-                'storeCode' => (string) $store->tie_codigo,
-                'store' => trim((string) $store->tie_nombre).' ('.(string) $store->tie_codigo.')',
+                'id' => (int) $store->tie_id,
+                'code' => (string) $store->tie_codigo,
+                'name' => trim((string) $store->tie_nombre),
             ])
             ->values()
             ->all();
@@ -177,34 +256,25 @@ class AppointmentService
     /**
      * @return array<string, mixed>
      */
-    private function normalizeAppointment(object $row): array
+    private function normalizeAppointment(array $row, array $store, int $countryId): array
     {
-        $name = trim(trim((string) $row->cliente_nombre).' '.trim((string) $row->cliente_apellido));
-
         return [
-            'id' => (int) $row->cita_id,
-            'code' => (string) ($row->cliente_codigo ?? ''),
-            'dui' => (string) ($row->cliente_dui ?? ''),
-            'name' => $name,
-            'phone' => (string) ($row->cliente_telefono ?? ''),
-            'email' => (string) ($row->cliente_correo ?? ''),
-            'registeredAt' => $this->dateTimeOrNull($row->fecha_cita),
-            'schedule' => (string) ($row->horario ?? ''),
-            'day' => (string) ($row->dia ?? ''),
-            'emailSent' => (bool) ($row->envio_correo ?? false),
+            'id' => (int) $row['id'],
+            'code' => (string) $row['code'],
+            'dui' => (string) $row['document'],
+            'name' => trim((string) $row['name']),
+            'phone' => (string) $row['phone'],
+            'email' => (string) $row['email'],
+            'registeredAt' => $row['registeredAt'],
+            'schedule' => trim((string) $row['startTime']).' - '.trim((string) $row['endTime']),
+            'day' => (string) $row['date'],
+            'emailSent' => strtoupper((string) $row['emailStatus']) === 'ENVIADO',
             'store' => [
-                'id' => (int) $row->tie_id,
-                'code' => (string) $row->tie_codigo,
-                'name' => trim((string) $row->tie_nombre),
-                'country' => (int) $row->tie_pais,
+                'id' => $store['id'],
+                'code' => $store['code'],
+                'name' => $store['name'],
+                'country' => $countryId,
             ],
         ];
-    }
-
-    private function dateTimeOrNull(mixed $value): ?string
-    {
-        $value = trim((string) $value);
-
-        return $value === '' ? null : Carbon::parse($value)->format('Y-m-d H:i:s');
     }
 }
