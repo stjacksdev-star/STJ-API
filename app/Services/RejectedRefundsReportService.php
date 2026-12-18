@@ -3,15 +3,20 @@
 namespace App\Services;
 
 use App\Services\Mail\Smtp2GoMailer;
+use App\Services\Payments\PowerTranzConfigResolver;
 use Illuminate\Support\Facades\DB;
 use UnexpectedValueException;
 
 class RejectedRefundsReportService
 {
-    public function __construct(private readonly Smtp2GoMailer $mailer) {}
+    public function __construct(
+        private readonly Smtp2GoMailer $mailer,
+        private readonly PowerTranzConfigResolver $powerTranz,
+    ) {}
 
     public function send(array $recipients): int
     {
+        $today = now('America/El_Salvador')->startOfDay()->toImmutable();
         $paymentReference = DB::table('stj_pedidos_pago')
             ->select('ppa_ref')
             ->whereColumn('ppa_pedido', 'stj_pedidos.ped_id')
@@ -20,11 +25,15 @@ class RejectedRefundsReportService
             ->limit(1);
 
         $orders = DB::table('stj_pedidos')
-            ->select('ped_id', 'ped_fecha_devolucion', 'ped_monto_devolucion', 'ped_rsp_servicio')
+            ->leftJoin('stj_paises as pais', 'pais.pai_id', '=', 'stj_pedidos.ped_id_pais')
+            ->select('ped_id', 'ped_fecha', 'ped_fecha_devolucion', 'ped_nombres', 'ped_apellidos',
+                'ped_origen', 'ped_monto_devolucion', 'ped_rsp_servicio', 'pais.pai_nombre', 'pais.pai_codigo')
             ->selectSub($paymentReference, 'referencia_pago')
             ->whereIn('ped_devolucion_realizada', ['NO', 'SI'])
             ->where('ped_monto_devolucion', '>', 0)
             ->whereNotNull('ped_rsp_servicio')
+            ->where('ped_fecha_devolucion', '>=', $today->subDays(30))
+            ->where('ped_fecha_devolucion', '<', $today->addDay())
             ->lazyById(500, 'ped_id');
 
         $refunds = [];
@@ -34,10 +43,16 @@ class RejectedRefundsReportService
                 continue;
             }
 
+            $origin = strtoupper(trim((string) $order->ped_origen));
             $refunds[] = [
                 'id' => $order->ped_id,
                 'reference' => $response['OrderIdentifier'] ?? $order->referencia_pago,
-                'date' => $order->ped_fecha_devolucion,
+                'orderDate' => $order->ped_fecha,
+                'refundDate' => $order->ped_fecha_devolucion,
+                'customer' => trim($order->ped_nombres.' '.$order->ped_apellidos),
+                'origin' => $origin,
+                'country' => $order->pai_nombre,
+                'merchantId' => $this->powerTranz->configuredMerchantId((string) $order->pai_codigo, $origin),
                 'amount' => number_format((float) $order->ped_monto_devolucion, 2),
                 'currency' => $response['CurrencyCode'] ?? null,
                 'code' => $response['IsoResponseCode'] ?? null,
