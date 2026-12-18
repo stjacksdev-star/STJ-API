@@ -7,6 +7,7 @@ use App\Services\CouponAudienceEmailService;
 use App\Services\DailySalesReportService;
 use App\Services\Dashboard\AssetPublicationService;
 use App\Services\PushNotificationService;
+use App\Services\RejectedRefundsReportService;
 use App\Services\VipCustomerService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Carbon;
@@ -171,6 +172,21 @@ Artisan::command('reports:daily-sales {--date= : Fecha del reporte en formato YY
     return self::SUCCESS;
 })->purpose('Genera y envía el reporte regional diario de ventas y devoluciones');
 
+Artisan::command('reports:rejected-refunds', function (RejectedRefundsReportService $report) {
+    $recipients = config('rejected_refunds_report.to', []);
+    if ($recipients === []) {
+        $this->error('Configure al menos un destinatario válido en REJECTED_REFUNDS_REPORT_TO.');
+        return 1;
+    }
+
+    $count = $report->send($recipients);
+    $this->info($count > 0
+        ? "Reporte enviado. Devoluciones rechazadas: {$count}."
+        : 'No hay devoluciones rechazadas. No se envió correo.');
+
+    return 0;
+})->purpose('Envía un correo si hay devoluciones rechazadas por la pasarela');
+
 Schedule::command('sanctum:prune-expired --hours=24')->daily();
 Schedule::command('push:send-pending')->hourly();
 Schedule::command('productos:calcular-metricas')
@@ -205,6 +221,11 @@ Schedule::command('powertranz:refund-pending')
     ->timezone('America/El_Salvador')
     ->withoutOverlapping(120)
     ->appendOutputTo(storage_path('logs/powertranz-refunds.log'));
+Schedule::command('reports:rejected-refunds')
+    ->dailyAt('08:00')
+    ->timezone('America/El_Salvador')
+    ->withoutOverlapping(60)
+    ->appendOutputTo(storage_path('logs/rejected-refunds-report.log'));
 Schedule::command('inventory:sync')
     ->everyFiveMinutes()
     ->between('08:00', '21:00')
