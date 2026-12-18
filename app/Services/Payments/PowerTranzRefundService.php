@@ -8,6 +8,8 @@ use Illuminate\Validation\ValidationException;
 
 class PowerTranzRefundService
 {
+    public const MAX_ATTEMPTS = 5;
+
     public function __construct(
         private readonly PowerTranzConfigResolver $configuration,
         private readonly PowerTranzClient $client,
@@ -16,7 +18,7 @@ class PowerTranzRefundService
     /** @return array<string, mixed> */
     public function process(int $orderId): array
     {
-        return DB::transaction(function () use ($orderId): array {
+        $result = DB::transaction(function () use ($orderId): array|\Throwable {
             $order = DB::table('stj_pedidos')->where('ped_id', $orderId)->lockForUpdate()->first();
             if (! $order) {
                 throw ValidationException::withMessages(['order' => 'Pedido no encontrado.']);
@@ -60,6 +62,11 @@ class PowerTranzRefundService
                 }
             }
 
+            $attempts = (int) $order->ped_intentos_devolucion_powertranz;
+            if ($attempts >= self::MAX_ATTEMPTS) {
+                throw ValidationException::withMessages(['refund' => 'La devolucion alcanzo el limite de cinco intentos PowerTranz.']);
+            }
+
             $correlationId = (string) Str::uuid();
             $payload = [
                 'Refund' => true,
@@ -73,7 +80,13 @@ class PowerTranzRefundService
                 'ExternalIdentifier' => 'STJ-REFUND-'.$orderId.'-'.(int) round($amount * 100),
                 'AddressMatch' => false,
             ];
-            $response = $this->client->refund($configuration, $payload, $correlationId);
+            DB::table('stj_pedidos')->where('ped_id', $orderId)->increment('ped_intentos_devolucion_powertranz');
+            try {
+                $response = $this->client->refund($configuration, $payload, $correlationId);
+            } catch (\Throwable $exception) {
+                // Commit the attempt even when no usable response was received.
+                return $exception;
+            }
             [$approved, $validationError] = $this->validateResponse(
                 $response, $transaction, (string) $payment->ppa_ref, $amount, $configuration['currency'],
             );
@@ -89,7 +102,13 @@ class PowerTranzRefundService
 
             return $this->result($orderId, $payment, $country, $order, $amount,
                 $approved ? 'APROBADA' : 'RECHAZADA', $response, false);
-        }, 3);
+        });
+
+        if ($result instanceof \Throwable) {
+            throw $result;
+        }
+
+        return $result;
     }
 
     /** @return list<int> */
@@ -100,6 +119,7 @@ class PowerTranzRefundService
                 ->where('pay.ppa_estado', 'APROBADA'))
             ->join('stj_paises as country', 'country.pai_id', '=', 'p.ped_id_pais')
             ->where('p.ped_devolucion_realizada', 'NO')->where('p.ped_monto_devolucion', '>', 0)
+            ->where('p.ped_intentos_devolucion_powertranz', '<', self::MAX_ATTEMPTS)
             ->whereNotNull('pay.ppa_transactionidentifier')->where('pay.ppa_transactionidentifier', '<>', '')
             ->when($country, fn ($query, $value) => $query->where('country.pai_codigo', strtoupper($value)))
             ->orderBy('p.ped_fecha_devolucion')->orderBy('p.ped_id')->limit(max(1, min(500, $limit)))

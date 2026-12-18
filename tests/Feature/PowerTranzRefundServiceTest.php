@@ -8,6 +8,7 @@ use App\Services\Payments\PowerTranzRefundService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use Mockery;
 use Tests\TestCase;
 
@@ -27,6 +28,7 @@ class PowerTranzRefundServiceTest extends TestCase
             $table->id('ppa_id'); $table->unsignedBigInteger('ppa_pedido'); $table->string('ppa_estado');
             $table->string('ppa_ref'); $table->decimal('ppa_monto', 10, 2); $table->string('ppa_transactionidentifier')->nullable();
         });
+        (require database_path('migrations/2026_12_18_000001_add_powertranz_refund_attempts_to_stj_pedidos.php'))->up();
         DB::table('stj_paises')->insert(['pai_id' => 1, 'pai_codigo' => 'SV']);
     }
 
@@ -88,6 +90,54 @@ class PowerTranzRefundServiceTest extends TestCase
         $order = DB::table('stj_pedidos')->where('ped_id', $orderId)->first();
         $this->assertSame('SI', $order->ped_devolucion_realizada);
         $this->assertArrayNotHasKey('LocalValidationError', json_decode($order->ped_rsp_servicio, true));
+    }
+
+    public function test_five_attempts_exhaust_the_refund_even_if_one_request_fails(): void
+    {
+        $orderId = $this->pendingOrder('WEB', 'TX-WEB');
+        $config = Mockery::mock(PowerTranzConfigResolver::class);
+        $config->shouldReceive('forCountry')->andReturn($this->configuration());
+        $client = Mockery::mock(PowerTranzClient::class);
+        $client->shouldReceive('refund')->once()->ordered()
+            ->andThrow(ValidationException::withMessages(['powertranz' => 'Tiempo de espera agotado.']));
+        $client->shouldReceive('refund')->times(4)->ordered()->andReturn(['Approved' => false]);
+        $service = new PowerTranzRefundService($config, $client);
+
+        try {
+            $service->process($orderId);
+            $this->fail('Se esperaba el error de comunicación.');
+        } catch (ValidationException $exception) {
+            $this->assertSame('Tiempo de espera agotado.', $exception->getMessage());
+        }
+
+        for ($attempt = 2; $attempt <= 5; $attempt++) {
+            $this->assertSame([$orderId], $service->pendingOrderIds());
+            $this->assertSame('RECHAZADA', $service->process($orderId)['status']);
+        }
+
+        $this->assertSame([], $service->pendingOrderIds());
+        $this->assertDatabaseHas('stj_pedidos', [
+            'ped_id' => $orderId,
+            'ped_devolucion_realizada' => 'NO',
+            'ped_intentos_devolucion_powertranz' => 5,
+        ]);
+        $this->expectExceptionMessage('limite de cinco intentos');
+        $service->process($orderId);
+    }
+
+    public function test_migration_excludes_refunds_with_a_historical_powertranz_rejection(): void
+    {
+        $orderId = $this->pendingOrder('WEB', 'TX-WEB');
+        DB::table('stj_pedidos')->where('ped_id', $orderId)->update(['ped_rsp_servicio' => json_encode([
+            'Approved' => false,
+            'ExternalIdentifier' => 'STJ-REFUND-'.$orderId.'-1234',
+        ])]);
+        $freshOrderId = $this->pendingOrder('WEB', 'NEW-TX');
+
+        (require database_path('migrations/2026_12_18_000001_add_powertranz_refund_attempts_to_stj_pedidos.php'))->up();
+
+        $service = new PowerTranzRefundService(Mockery::mock(PowerTranzConfigResolver::class), Mockery::mock(PowerTranzClient::class));
+        $this->assertSame([$freshOrderId], $service->pendingOrderIds());
     }
 
     public function test_approved_response_with_wrong_original_transaction_stays_pending(): void
