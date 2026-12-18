@@ -42,6 +42,7 @@ class RejectedRefundsReportTest extends TestCase
             $table->decimal('ped_monto_devolucion', 10, 2);
             $table->dateTime('ped_fecha_devolucion');
             $table->text('ped_rsp_servicio')->nullable();
+            $table->unsignedTinyInteger('ped_intentos_devolucion_powertranz')->default(0);
         });
         Schema::create('stj_pedidos_pago', function (Blueprint $table) {
             $table->id('ppa_id');
@@ -55,7 +56,7 @@ class RejectedRefundsReportTest extends TestCase
     {
         $id = $this->addRefund('NO', json_encode([
             'Approved' => false, 'IsoResponseCode' => '61', 'ResponseMessage' => '<Issuer decline>',
-        ]), ['ped_origen' => 'APP']);
+        ]), ['ped_origen' => 'APP', 'ped_intentos_devolucion_powertranz' => 5]);
         DB::table('stj_pedidos_pago')->insert([
             'ppa_pedido' => $id, 'ppa_estado' => 'APROBADA', 'ppa_ref' => 'STJ-MODERN',
         ]);
@@ -89,6 +90,7 @@ class RejectedRefundsReportTest extends TestCase
                 && str_contains($html, 'SV-WEB-MERCHANT')
                 && str_contains($html, 'GT-MERCHANT')
                 && str_contains($html, '&lt;Issuer decline&gt;')
+                && preg_match('~<td>&lt;Issuer decline&gt;</td>\s*<td>5</td>~', $html) === 1
                 && ! str_contains($html, 'STJ-OLD')
                 && ! str_contains($html, 'STJ-FUTURE')
                 && ! str_contains($html, 'STJ-APPROVED');

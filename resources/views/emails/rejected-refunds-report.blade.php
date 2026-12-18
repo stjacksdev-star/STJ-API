@@ -22,6 +22,7 @@
                 <th>Moneda (ISO)</th>
                 <th>Código de respuesta</th>
                 <th>Mensaje de la pasarela</th>
+                <th>Reintentos</th>
             </tr>
         </thead>
         <tbody>
@@ -39,6 +40,7 @@
                     <td>{{ $refund['currency'] ?? 'N/D' }}</td>
                     <td>{{ $refund['code'] ?? 'N/D' }}</td>
                     <td>{{ $refund['message'] ?? 'N/D' }}</td>
+                    <td>{{ $refund['attempts'] }}</td>
                 </tr>
             @endforeach
         </tbody>

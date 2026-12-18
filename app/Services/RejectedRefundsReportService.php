@@ -27,7 +27,8 @@ class RejectedRefundsReportService
         $orders = DB::table('stj_pedidos')
             ->leftJoin('stj_paises as pais', 'pais.pai_id', '=', 'stj_pedidos.ped_id_pais')
             ->select('ped_id', 'ped_fecha', 'ped_fecha_devolucion', 'ped_nombres', 'ped_apellidos',
-                'ped_origen', 'ped_monto_devolucion', 'ped_rsp_servicio', 'pais.pai_nombre', 'pais.pai_codigo')
+                'ped_origen', 'ped_monto_devolucion', 'ped_rsp_servicio', 'ped_intentos_devolucion_powertranz',
+                'pais.pai_nombre', 'pais.pai_codigo')
             ->selectSub($paymentReference, 'referencia_pago')
             ->whereIn('ped_devolucion_realizada', ['NO', 'SI'])
             ->where('ped_monto_devolucion', '>', 0)
@@ -57,6 +58,7 @@ class RejectedRefundsReportService
                 'currency' => $response['CurrencyCode'] ?? null,
                 'code' => $response['IsoResponseCode'] ?? null,
                 'message' => $response['ResponseMessage'] ?? null,
+                'attempts' => $order->ped_intentos_devolucion_powertranz,
             ];
         }
 
