@@ -36,10 +36,13 @@ class ProductMasterController extends BaseController
 
         $validated = $request->validate([
             'file' => ['required', 'file', 'mimes:xlsx,xls', 'max:20480'],
+            'actor' => ['required', 'array:id,name'],
+            'actor.id' => ['required', 'string', 'max:80'],
+            'actor.name' => ['nullable', 'string', 'max:150'],
         ]);
 
         return $this->success(
-            $this->products->import($validated['file']),
+            $this->products->import($validated['file'], $validated['actor']),
             'Importacion de productos finalizada'
         );
     }
@@ -90,10 +93,13 @@ class ProductMasterController extends BaseController
 
         $validated = $request->validate([
             'file' => ['required', 'file', 'mimes:xlsx,xls', 'max:20480'],
+            'actor' => ['required', 'array:id,name'],
+            'actor.id' => ['required', 'string', 'max:80'],
+            'actor.name' => ['nullable', 'string', 'max:150'],
         ]);
 
         return $this->success(
-            $this->products->importPhotos($validated['file']),
+            $this->products->importPhotos($validated['file'], $validated['actor']),
             'Importacion de fotografias finalizada'
         );
     }

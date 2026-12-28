@@ -110,7 +110,7 @@ class ProductMasterService
     /**
      * @return array<string, mixed>
      */
-    public function import(UploadedFile $file): array
+    public function import(UploadedFile $file, array $actor): array
     {
         $spreadsheet = IOFactory::load($file->getRealPath());
         $sheet = $spreadsheet->getSheet(0);
@@ -125,6 +125,7 @@ class ProductMasterService
             'photosIgnored' => $spreadsheet->getSheetCount() > 1,
         ];
         $log = [];
+        $audit = ProductImportAudit::start('MAESTRO', $file, $actor);
 
         for ($row = 2; $row <= $highestRow; $row++) {
             try {
@@ -169,20 +170,19 @@ class ProductMasterService
                 $payload = $this->productPayload($data, (int) $category->cat_id, (int) $subcategory->sca_id);
                 $existing = DB::table('stj_productos')->where('pro_codigo', $data['codigo'])->first();
 
-                DB::transaction(function () use ($existing, $payload, &$summary): void {
+                $audit->apply([strtoupper($data['codigo'])], function () use ($existing, $payload): void {
                     if ($existing) {
                         DB::table('stj_productos')
                             ->where('pro_id', $existing->pro_id)
                             ->update($payload);
-                        $summary['updated']++;
                     } else {
                         DB::table('stj_productos')->insert([
                             ...$payload,
                             'pro_registro' => now(),
                         ]);
-                        $summary['created']++;
                     }
                 });
+                $summary[$existing ? 'updated' : 'created']++;
 
                 $log[] = $this->rowLog(
                     $row,
@@ -374,7 +374,7 @@ class ProductMasterService
     /**
      * @return array<string, mixed>
      */
-    public function importPhotos(UploadedFile $file): array
+    public function importPhotos(UploadedFile $file, array $actor): array
     {
         @set_time_limit(self::PHOTO_IMPORT_TIMEOUT_SECONDS);
         $startedAt = microtime(true);
@@ -398,6 +398,7 @@ class ProductMasterService
             'local' => 0,
         ];
         $log = [];
+        $audit = ProductImportAudit::start('FOTOS', $file, $actor);
 
         for ($row = 2; $row <= $lastProcessableRow; $row++) {
             try {
@@ -437,7 +438,7 @@ class ProductMasterService
                     ->where('pfo_orden', $data['orden'])
                     ->first();
 
-                DB::transaction(function () use ($existing, $product, $data, $filename, &$summary): void {
+                $audit->apply([$row], function () use ($existing, $product, $data, $filename): void {
                     if ($existing) {
                         DB::table('stj_productos_fotos')
                             ->where('pfo_id', $existing->pfo_id)
@@ -447,7 +448,6 @@ class ProductMasterService
                                 'pfo_orden' => $data['orden'],
                                 'pfo_portada' => $data['orden'] === 1 ? 1 : ((int) ($existing->pfo_portada ?? 0)),
                             ]);
-                        $summary['updated']++;
                     } else {
                         DB::table('stj_productos_fotos')->insert([
                             'pfo_url' => $filename,
@@ -456,7 +456,6 @@ class ProductMasterService
                             'pfo_portada' => $data['orden'] === 1 ? 1 : 0,
                             'pfo_fecha_registro' => now(),
                         ]);
-                        $summary['created']++;
                     }
 
                     if ($data['orden'] === 1) {
@@ -470,6 +469,7 @@ class ProductMasterService
                             ->update(['pro_thumbs' => $filename]);
                     }
                 });
+                $summary[$existing ? 'updated' : 'created']++;
 
                 $summary[$stored['storage']]++;
                 $log[] = $this->rowLog(

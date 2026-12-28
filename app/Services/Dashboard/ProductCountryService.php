@@ -47,7 +47,7 @@ class ProductCountryService
     /**
      * @return array<string, mixed>
      */
-    public function import(UploadedFile $file, int $countryId): array
+    public function import(UploadedFile $file, int $countryId, array $actor): array
     {
         $country = $this->country($countryId);
         $spreadsheet = $this->loadSpreadsheet($file);
@@ -87,8 +87,9 @@ class ProductCountryService
         $countryProducts = $this->countryProductsByProduct((int) $country->pai_id, $productIds);
         $countrySizes = $this->countrySizesByProductAndSize((int) $country->pai_id, $productIds);
 
-        $this->processPriceSheet($priceSheet, $country, $products, $countryProducts, $summary, $log);
-        $this->processSizeSheet($sizeSheet, $country, $products, $countrySizes, $summary, $log);
+        $audit = ProductImportAudit::start('ALTA_PAIS', $file, $actor, (int) $country->pai_id);
+        $this->processPriceSheet($priceSheet, $country, $products, $countryProducts, $summary, $log, $audit);
+        $this->processSizeSheet($sizeSheet, $country, $products, $countrySizes, $summary, $log, $audit);
 
         $spreadsheet->disconnectWorksheets();
 
@@ -106,7 +107,7 @@ class ProductCountryService
     /**
      * @return array<string, mixed>
      */
-    public function deactivate(UploadedFile $file, int $countryId, string $reason): array
+    public function deactivate(UploadedFile $file, int $countryId, string $reason, array $actor): array
     {
         $country = $this->country($countryId);
         $reason = trim($reason);
@@ -173,7 +174,8 @@ class ProductCountryService
             }
         }
 
-        $this->deactivateCountryProducts($validRows, $reason, (string) $country->pai_nombre, $summary, $log);
+        $audit = ProductImportAudit::start('BAJA_PAIS', $file, $actor, (int) $country->pai_id);
+        $this->deactivateCountryProducts($validRows, $reason, (string) $country->pai_nombre, $summary, $log, $audit);
         $spreadsheet->disconnectWorksheets();
 
         return [
@@ -191,7 +193,7 @@ class ProductCountryService
      * @param  array<string, mixed>  $summary
      * @param  array<int, array<string, mixed>>  $log
      */
-    private function processPriceSheet(Worksheet $sheet, object $country, array $products, array &$countryProducts, array &$summary, array &$log): void
+    private function processPriceSheet(Worksheet $sheet, object $country, array $products, array &$countryProducts, array &$summary, array &$log, ProductImportAudit $audit): void
     {
         $highestRow = $this->highestDataRowInColumns($sheet, array_keys(self::PRICE_COLUMNS));
 
@@ -245,21 +247,25 @@ class ProductCountryService
                     'ppa_fecha_activo' => now(),
                 ];
 
-                if ($existing) {
-                    DB::table('stj_producto_pais')
-                        ->where('ppa_id', $existing->ppa_id)
-                        ->update($payload);
-                    $summary['updated']++;
-                } else {
-                    $id = DB::table('stj_producto_pais')->insertGetId([
+                $id = $audit->apply([(int) $product->pro_id], function () use ($existing, $payload, $country, $product): int {
+                    if ($existing) {
+                        DB::table('stj_producto_pais')
+                            ->where('ppa_id', $existing->ppa_id)
+                            ->update($payload);
+
+                        return (int) $existing->ppa_id;
+                    }
+
+                    return DB::table('stj_producto_pais')->insertGetId([
                         ...$payload,
                         'ppa_pais' => (int) $country->pai_id,
                         'ppa_producto' => (int) $product->pro_id,
                         'ppa_envio_gratis' => 'NO',
                     ]);
-                    $countryProducts[(int) $product->pro_id] = (object) ['ppa_id' => $id];
-                    $summary['created']++;
-                }
+                });
+
+                $countryProducts[(int) $product->pro_id] = (object) ['ppa_id' => $id];
+                $summary[$existing ? 'updated' : 'created']++;
 
                 $log[] = $this->rowLog('Precios', $row, $data['codigo'], $existing ? 'updated' : 'created', $existing ? 'Precio actualizado.' : 'Precio creado.');
             } catch (Throwable $exception) {
@@ -272,7 +278,7 @@ class ProductCountryService
      * @param  array<string, mixed>  $summary
      * @param  array<int, array<string, mixed>>  $log
      */
-    private function processSizeSheet(Worksheet $sheet, object $country, array $products, array &$countrySizes, array &$summary, array &$log): void
+    private function processSizeSheet(Worksheet $sheet, object $country, array $products, array &$countrySizes, array &$summary, array &$log, ProductImportAudit $audit): void
     {
         $highestRow = $this->highestDataRowInColumns($sheet, array_keys(self::SIZE_COLUMNS));
 
@@ -312,21 +318,25 @@ class ProductCountryService
                 $key = $this->sizeKey((int) $product->pro_id, $size);
                 $existing = $countrySizes[$key] ?? null;
 
-                if ($existing) {
-                    DB::table('stj_producto_talla')
-                        ->where('pta_id', $existing->pta_id)
-                        ->update(['pta_precio' => $price]);
-                    $summary['updated']++;
-                } else {
-                    $id = DB::table('stj_producto_talla')->insertGetId([
+                $id = $audit->apply([(int) $product->pro_id], function () use ($existing, $price, $country, $product, $size): int {
+                    if ($existing) {
+                        DB::table('stj_producto_talla')
+                            ->where('pta_id', $existing->pta_id)
+                            ->update(['pta_precio' => $price]);
+
+                        return (int) $existing->pta_id;
+                    }
+
+                    return DB::table('stj_producto_talla')->insertGetId([
                         'pta_pais' => (int) $country->pai_id,
                         'pta_producto' => (int) $product->pro_id,
                         'pta_talla' => $size,
                         'pta_precio' => $price,
                     ]);
-                    $countrySizes[$key] = (object) ['pta_id' => $id];
-                    $summary['created']++;
-                }
+                });
+
+                $countrySizes[$key] = (object) ['pta_id' => $id];
+                $summary[$existing ? 'updated' : 'created']++;
 
                 $log[] = $this->rowLog('Tallas', $row, $data['codigo'], $existing ? 'updated' : 'created', ($existing ? 'Talla actualizada: ' : 'Talla creada: ').$size.'.');
             } catch (Throwable $exception) {
@@ -569,7 +579,7 @@ class ProductCountryService
      * @param  array<string, mixed>  $summary
      * @param  array<int, array<string, mixed>>  $log
      */
-    private function deactivateCountryProducts(array $validRows, string $reason, string $countryName, array &$summary, array &$log): void
+    private function deactivateCountryProducts(array $validRows, string $reason, string $countryName, array &$summary, array &$log, ProductImportAudit $audit): void
     {
         if ($validRows === []) {
             return;
@@ -582,9 +592,11 @@ class ProductCountryService
         ];
 
         foreach (array_chunk(array_values(array_unique(array_column($validRows, 'id'))), 500) as $ids) {
-            DB::table('stj_producto_pais')
-                ->whereIn('ppa_id', $ids)
-                ->update($payload);
+            $audit->apply($ids, function () use ($ids, $payload): void {
+                DB::table('stj_producto_pais')
+                    ->whereIn('ppa_id', $ids)
+                    ->update($payload);
+            });
         }
 
         foreach ($validRows as $row) {

@@ -34,10 +34,13 @@ class ProductCountryController extends BaseController
         $validated = $request->validate([
             'country' => ['required', 'integer'],
             'file' => ['required', 'file', 'mimes:xlsx,xls', 'max:20480'],
+            'actor' => ['required', 'array:id,name'],
+            'actor.id' => ['required', 'string', 'max:80'],
+            'actor.name' => ['nullable', 'string', 'max:150'],
         ]);
 
         return $this->success(
-            $this->products->import($validated['file'], (int) $validated['country']),
+            $this->products->import($validated['file'], (int) $validated['country'], $validated['actor']),
             'Importacion de productos por pais finalizada'
         );
     }
@@ -52,10 +55,13 @@ class ProductCountryController extends BaseController
             'country' => ['required', 'integer'],
             'reason' => ['required', 'string', 'max:100'],
             'file' => ['required', 'file', 'mimes:xlsx,xls', 'max:20480'],
+            'actor' => ['required', 'array:id,name'],
+            'actor.id' => ['required', 'string', 'max:80'],
+            'actor.name' => ['nullable', 'string', 'max:150'],
         ]);
 
         return $this->success(
-            $this->products->deactivate($validated['file'], (int) $validated['country'], $validated['reason']),
+            $this->products->deactivate($validated['file'], (int) $validated['country'], $validated['reason'], $validated['actor']),
             'Baja de productos por pais finalizada'
         );
     }
