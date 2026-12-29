@@ -724,8 +724,24 @@ class OrderReferenceService
             }
 
             $countryId = (int) $line->ped_id_pais;
-            $product = $this->resolveActiveProduct((string) $data['sku'], $countryId);
-            $this->ensureValidSize($product, (string) $data['size']);
+            $sku = trim((string) $data['sku']);
+            $size = trim((string) $data['size']);
+
+            if ($sku === (string) $line->pro_codigo && $size === trim((string) $line->car_talla)) {
+                $price = $line->car_precio ?? DB::table('stj_producto_pais')
+                    ->where('ppa_producto', $line->car_producto)
+                    ->where('ppa_pais', $countryId)
+                    ->value('ppa_precio');
+                $product = [
+                    'id' => (int) $line->car_producto,
+                    'sku' => $sku,
+                    'price' => (float) $price,
+                ];
+                $size = (string) $line->car_talla;
+            } else {
+                $product = $this->resolveActiveProduct($sku, $countryId);
+                $this->ensureValidSize($product, $size);
+            }
 
             $quantity = max(0, (int) $data['quantity']);
             $discount = max(0, min(100, (float) ($data['discount'] ?? 0)));
@@ -733,12 +749,12 @@ class OrderReferenceService
             $quantityChanged = $quantity !== (int) ($line->car_cantidad ?? 0);
             $hasOriginalQuantityCopy = (int) ($line->car_cantidad_copia ?? 0) > 0;
 
-            $this->ensureCardLineDoesNotIncreasePayment($line, $product, trim((string) $data['size']), $quantity, $discount);
+            $this->ensureCardLineDoesNotIncreasePayment($line, $product, $size, $quantity, $discount);
 
             $updates = [
                 'car_producto' => $product['id'],
                 'car_precio' => $product['price'],
-                'car_talla' => trim((string) $data['size']),
+                'car_talla' => $size,
                 'car_cantidad' => $quantity,
                 'car_descuento' => $discount,
                 'car_total_facturado' => null,
